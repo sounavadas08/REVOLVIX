@@ -18,6 +18,7 @@
 /android/local.properties
 /android/key.properties
 /android/.gradle/
+/android/.kotlin/
 /windows/flutter/ephemeral/
 *.jks
 *.keystore

@@ -29,6 +29,8 @@ The Windows executable depends on the other files in its output directory. Compi
 
 The debug APK uses Android's debug signature. Provide an untracked `android/key.properties` with `storeFile` (relative to `android` or absolute), `storePassword`, `keyAlias` and `keyPassword` to sign a distribution build. With no signing file, the release APK and AAB are unsigned. [Android signing](https://developer.android.com/studio/publish/app-signing)
 
+This workspace's Android preview APK was generated from the unsigned release AAB using Google bundletool. The generated APK uses a debug signing certificate for local installation. The Windows Setup.exe is unsigned. SHA-256 values for these artifacts are recorded in `dist/SHA256SUMS.txt`. [App Bundle tooling](https://developer.android.com/tools/bundletool)
+
 ## Project documentation
 
 - [Current status and verification](.planning/STATE.md)

@@ -19,7 +19,7 @@ Use `just_audio` 0.10.6 for a single queue abstraction and its Android Media3 im
 
 Use the Flutter team’s `file_selector` and `path_provider` for native selection and app-owned paths, `sqlite3` for the local catalog, `crypto` for SHA-256 content identity and `audio_metadata_reader` for user-file tags. Retain source filename as fallback. Stream file reads, promote completed files by same-directory rename and keep managed paths relative to the storage root. Build resolution and platform verification are recorded alongside the lockfile. [Flutter file selector](https://pub.dev/packages/file_selector) · [Platform paths](https://pub.dev/packages/path_provider) · [SQLite binding](https://pub.dev/packages/sqlite3) · [Hashing](https://pub.dev/packages/crypto) · [Tag reader](https://pub.dev/packages/audio_metadata_reader)
 
-Use Flutter navigation and scoped state for the initial native destinations. Revisit GoRouter and Riverpod when account guards, deep links and multiple asynchronous feature stores are introduced.
+Use Flutter navigation and scoped state for the initial native destinations. Flutter 3.50 moves its Material widgets to `material_ui`. REVOLVIX uses that package for semantic controls and builds its own presentation surfaces. Revisit GoRouter and Riverpod when account guards, deep links and multiple asynchronous feature stores are introduced. [Material UI](https://pub.dev/packages/material_ui)
 
 ## Account and replication model
 

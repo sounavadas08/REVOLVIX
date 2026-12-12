@@ -2,7 +2,7 @@
 
 ## Phases
 
-- [ ] **Phase 0** — Environment and provider-policy review
+- [x] **Phase 0** — Environment and provider-policy review
 - [ ] **Phase 1** — Design research and original visual identity
 - [ ] **Phase 2** — Native foundation
 - [ ] **Phase 3** — Liquid Glass

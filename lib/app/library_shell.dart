@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -7,15 +8,25 @@ import 'package:material_ui/material_ui.dart';
 
 import '../design_system/liquid_glass.dart';
 import '../features/library/local_library.dart';
+import '../features/library/top_filter_chips.dart';
+import '../features/online/account_page.dart';
+import '../features/online/cloud_account.dart';
+import '../features/online/library_sync.dart';
+import '../features/online/sync_models.dart';
 import '../features/playback/playback_controller.dart';
 import '../features/playback/player_view.dart';
+import '../features/providers/media_server_page.dart';
+import '../features/providers/online_search_controller.dart';
+import '../features/providers/opensubsonic_provider.dart';
+import '../features/providers/provider_contracts.dart';
+import '../features/providers/recording_matcher.dart';
 
 enum _Page {
   home('Home', Icons.home_outlined, Icons.home_rounded),
   search('Search', Icons.search_rounded, Icons.search_rounded),
   library('Library', Icons.library_music_outlined, Icons.library_music_rounded),
   liked('Liked songs', Icons.favorite_border_rounded, Icons.favorite_rounded),
-  settings('Settings', Icons.tune_rounded, Icons.tune_rounded);
+  settings('Profile', Icons.person_outline_rounded, Icons.person_rounded);
 
   const _Page(this.label, this.icon, this.selected);
   final String label;
@@ -29,11 +40,17 @@ class LibraryShell extends StatefulWidget {
     required this.library,
     required this.playback,
     this.program,
+    this.account,
+    this.accountConfigurationError = false,
+    this.search,
   });
 
   final LocalLibrary library;
   final PlaybackController playback;
   final ui.FragmentProgram? program;
+  final CloudAccount? account;
+  final bool accountConfigurationError;
+  final OnlineSearchController? search;
 
   @override
   State<LibraryShell> createState() => _LibraryShellState();
@@ -42,13 +59,43 @@ class LibraryShell extends StatefulWidget {
 class _LibraryShellState extends State<LibraryShell> {
   final _search = TextEditingController();
   _Page _page = _Page.home;
+  SearchScope _searchScope = SearchScope.all;
+  Timer? _searchDebounce;
+  OnlineSearchController? _ownedSearch;
   late bool _effects = widget.library.setting('effects') != 'off';
   late bool _reduceMotion = widget.library.setting('reduce-motion') == 'on';
   late List<LocalTrack> _tracks = widget.library.tracks();
   bool _importing = false;
+  String? _resolvingKey;
+  int _playRequest = 0;
 
   PlaybackController get playback => widget.playback;
   LocalLibrary get library => widget.library;
+  LibrarySync? get _sync => widget.account?.sync;
+  OnlineSearchController get _onlineSearch =>
+      widget.search ?? (_ownedSearch ??= OnlineSearchController());
+
+  @override
+  void initState() {
+    super.initState();
+    _sync?.addListener(_updateCloud);
+    _onlineSearch.addListener(_updateCloud);
+  }
+
+  @override
+  void didUpdateWidget(covariant LibraryShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.account != widget.account) {
+      oldWidget.account?.sync.removeListener(_updateCloud);
+      _sync?.addListener(_updateCloud);
+    }
+    if (oldWidget.search != widget.search) {
+      (oldWidget.search ?? _ownedSearch)?.removeListener(_updateCloud);
+      _onlineSearch.addListener(_updateCloud);
+    }
+  }
+
+  void _updateCloud() => setState(() {});
 
   void _navigate(_Page page) {
     if (_page == page) return;
@@ -119,7 +166,7 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   Future<void> _openPlayer(bool reduced) async {
-    if (playback.current == null) return;
+    if (!playback.hasTrack) return;
     final view = ListenableBuilder(
       listenable: playback,
       builder: (context, _) => Stack(
@@ -127,7 +174,7 @@ class _LibraryShellState extends State<LibraryShell> {
         children: [
           AmbientArtworkBackground(
             program: widget.program,
-            artworkPath: playback.current?.coverPath,
+            artworkPath: playback.activeCoverPath,
             effects: _effects,
             reduceMotion: reduced,
           ),
@@ -193,7 +240,7 @@ class _LibraryShellState extends State<LibraryShell> {
                 listenable: playback,
                 builder: (context, _) => AmbientArtworkBackground(
                   program: widget.program,
-                  artworkPath: playback.current?.coverPath,
+                  artworkPath: playback.activeCoverPath,
                   effects: _effects,
                   reduceMotion: reduced,
                 ),
@@ -242,34 +289,65 @@ class _LibraryShellState extends State<LibraryShell> {
                                 ),
                                 ListenableBuilder(
                                   listenable: playback,
-                                  builder: (context, _) => Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (playback.error case final error?)
-                                        Padding(
-                                          padding: const EdgeInsets.all(8),
-                                          child: Text(
-                                            error,
-                                            style: TextStyle(
-                                              color: Theme.of(context)
-                                                  .colorScheme
-                                                  .error,
-                                            ),
+                                  builder: (context, _) {
+                                    if (playback.error case final error?) {
+                                      return Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: Text(
+                                          error,
+                                          style: TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .error,
                                           ),
                                         ),
-                                      PlaybackDock(
+                                      );
+                                    }
+                                    if (wide) {
+                                      return PlaybackDock(
                                         playback: playback,
                                         effects: _effects,
                                         openPlayer: () => _openPlayer(reduced),
-                                      ),
-                                    ],
-                                  ),
+                                      );
+                                    }
+                                    return Row(
+                                      children: [
+                                        Expanded(child: _navigation(wide: false)),
+                                        if (playback.hasTrack) ...[
+                                          const SizedBox(width: 10),
+                                          GestureDetector(
+                                            onTap: () => _openPlayer(reduced),
+                                            child: Container(
+                                              width: 56,
+                                              height: 56,
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                boxShadow: const [
+                                                  BoxShadow(
+                                                    color: Color(0x66000000),
+                                                    blurRadius: 12,
+                                                    offset: Offset(0, 4),
+                                                  ),
+                                                ],
+                                              ),
+                                              child: LiquidGlassContainer(
+                                                radius: 28,
+                                                effects: _effects,
+                                                padding: const EdgeInsets.all(3),
+                                                child: TrackArtwork(
+                                                  size: 50,
+                                                  radius: 25,
+                                                  path: playback.activeCoverPath,
+                                                  url: playback.activeCoverUrl,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    );
+                                  },
                                 ),
-                                if (!wide) ...[
-                                  const SizedBox(height: 8),
-                                  _navigation(wide: false),
-                                ],
                               ],
                             ),
                           ),
@@ -323,41 +401,49 @@ class _LibraryShellState extends State<LibraryShell> {
   );
 
   Widget _navigation({required bool wide}) {
-    final destinations = wide ? _Page.values : _Page.values.take(4);
+    final destinations = wide
+        ? _Page.values
+        : [_Page.home, _Page.search, _Page.library, _Page.settings];
     final buttons = destinations.map((page) {
       final selected = _page == page;
       return Semantics(
         selected: selected,
         child: TextButton(
           style: TextButton.styleFrom(
-            minimumSize: const Size(0, 48),
+            minimumSize: Size(0, wide ? 48 : 52),
             padding: EdgeInsets.symmetric(
-              horizontal: wide ? 12 : 4,
-              vertical: 7,
+              horizontal: wide ? 12 : 8,
+              vertical: wide ? 7 : 12,
             ),
             foregroundColor: selected ? textColor : mutedColor,
-            backgroundColor: selected ? const Color(0x28b8a8ff) : null,
+            backgroundColor: selected
+                ? (wide ? const Color(0x28b8a8ff) : const Color(0x33ffffff))
+                : null,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(wide ? 16 : 24),
             ),
           ),
           onPressed: () => _navigate(page),
-          child: Flex(
-            direction: wide ? Axis.horizontal : Axis.vertical,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                selected ? page.selected : page.icon,
-                color: selected ? accentColor : null,
-                size: 20,
-              ),
-              if (wide) const SizedBox(width: 12),
-              Text(
-                !wide && page == _Page.liked ? 'Liked' : page.label,
-                style: TextStyle(fontSize: wide ? 14 : 11),
-              ),
-            ],
-          ),
+          child: wide
+              ? Row(
+                  children: [
+                    Icon(
+                      selected ? page.selected : page.icon,
+                      color: selected ? accentColor : null,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      page.label,
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                  ],
+                )
+              : Icon(
+                  selected ? page.selected : page.icon,
+                  color: selected ? textColor : mutedColor,
+                  size: 22,
+                ),
         ),
       );
     }).toList();
@@ -396,6 +482,7 @@ class _LibraryShellState extends State<LibraryShell> {
               ],
             )
           : Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: buttons
                   .map((button) => Expanded(child: button))
                   .toList(),
@@ -410,10 +497,7 @@ class _LibraryShellState extends State<LibraryShell> {
       _tracks,
       empty: 'Import audio to start your library.',
     ),
-    _Page.liked => _trackList(
-      _tracks.where((track) => track.liked).toList(),
-      empty: 'Tracks you like appear here.',
-    ),
+    _Page.liked => _likedView(),
     _Page.settings => _settings(),
   };
 
@@ -428,7 +512,7 @@ class _LibraryShellState extends State<LibraryShell> {
           : 'Good evening';
       final recent = library.recentlyPlayed();
       final resume = library.resumePoint();
-      final active = playback.current != null;
+      final active = playback.hasTrack;
       return ListView(
         padding: const EdgeInsets.only(bottom: 14),
         children: [
@@ -458,6 +542,16 @@ class _LibraryShellState extends State<LibraryShell> {
               ],
             ),
           ),
+          const SizedBox(height: 16),
+          TopFilterChips(
+            options: const ['Feel good', 'Party', 'Relax', 'Focus', 'Workout'],
+            onSelected: (option) => _notice('Selected $option'),
+          ),
+          if (_sync?.resumeOffer case final point? when !active)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: _cloudResume(point),
+            ),
           if (recent.isNotEmpty) ...[
             _section('Recently played'),
             _trackRows(recent),
@@ -477,6 +571,87 @@ class _LibraryShellState extends State<LibraryShell> {
       );
     },
   );
+
+  Widget _cloudResume(CloudResume point) {
+    final index = _tracks.indexWhere((track) => track.id == point.track.key);
+    return LiquidGlassContainer(
+      effects: _effects,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.devices_outlined, color: accentColor),
+            title: const Text('Resume from another device'),
+            subtitle: Text(
+              '${point.track.title} · ${formatPosition(point.position)}',
+            ),
+            trailing: IconButton(
+              onPressed: () => _sync?.dismissResume(point.revision),
+              icon: const Icon(Icons.close),
+              tooltip: 'Dismiss resume suggestion',
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: index >= 0
+                  ? FilledButton.tonal(
+                      onPressed: () => playback.playTracks(
+                        _tracks,
+                        index,
+                        position: point.position,
+                      ),
+                      child: const Text('Resume on this device'),
+                    )
+                  : TextButton(
+                      onPressed: _importing ? null : _import,
+                      child: const Text('Import the same audio file to resume'),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _likedView() {
+    final sync = _sync;
+    if (sync == null || !sync.active) {
+      return _trackList(
+        _tracks.where((track) => track.liked).toList(),
+        empty: 'Tracks you like appear here.',
+      );
+    }
+    final localKeys = _tracks.map((track) => track.id).toSet();
+    final local = _tracks.where((track) => sync.isLiked(track.id)).toList();
+    final remote = sync.favorites
+        .where((track) => !localKeys.contains(track.key))
+        .toList();
+    if (remote.isEmpty) {
+      return _trackList(local, empty: 'Tracks you like appear here.');
+    }
+    return ListView.builder(
+      itemCount: local.length + remote.length,
+      itemBuilder: (context, index) {
+        if (index < local.length) return _trackRow(local, index);
+        final track = remote[index - local.length];
+        return ListTile(
+          leading: const Icon(Icons.cloud_outlined, color: accentColor),
+          title: Text(track.title),
+          subtitle: const Text('Import this audio on this device to play it.'),
+          onTap: _importing ? null : _import,
+          trailing: IconButton(
+            tooltip: 'Remove from liked songs',
+            onPressed: sync.status == SyncStatus.revoked
+                ? null
+                : () => sync.setFavorite(track, false),
+            icon: const Icon(Icons.favorite_rounded, color: accentColor),
+          ),
+        );
+      },
+    );
+  }
 
   Widget _welcome(
     String greeting,
@@ -536,42 +711,401 @@ class _LibraryShellState extends State<LibraryShell> {
     ),
   );
 
+  void _onSearchChanged(String value) {
+    setState(() {});
+    _searchDebounce?.cancel();
+    final query = value.trim();
+    if (query.isEmpty) {
+      _onlineSearch.clearOnline();
+      return;
+    }
+    if (_searchScope == SearchScope.offline ||
+        _searchScope == SearchScope.cloud ||
+        query.length < 2) {
+      return;
+    }
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 500),
+      () => _onlineSearch.searchOnline(query, scope: _searchScope),
+    );
+  }
+
+  void _runOnlineSearchNow() {
+    _searchDebounce?.cancel();
+    final query = _search.text.trim();
+    if (query.isEmpty) return;
+    _onlineSearch.searchOnline(
+      query,
+      scope:
+          _searchScope == SearchScope.offline ||
+              _searchScope == SearchScope.cloud
+          ? SearchScope.all
+          : _searchScope,
+    );
+  }
+
+  Future<void> _playOnlineItem(CatalogItem item) async {
+    if (_resolvingKey == item.key) return;
+    final request = ++_playRequest;
+    setState(() => _resolvingKey = item.key);
+    try {
+      if (item.key == playback.activeId) {
+        await playback.toggle();
+        return;
+      }
+      final resolved = await _onlineSearch.resolveItem(item, _tracks);
+      if (!mounted || request != _playRequest) return;
+      if (resolved.localTrack case final local?
+          when local.id == playback.current?.id) {
+        await playback.toggle();
+        return;
+      }
+      if (!resolved.isPlayable) {
+        _notice(
+          resolved.unavailableReason ??
+              'Import this track or connect an OpenSubsonic server to play it.',
+        );
+        return;
+      }
+      await playback.playCatalogItem(item, resolved);
+    } finally {
+      if (mounted && request == _playRequest) setState(() => _resolvingKey = null);
+    }
+  }
+
+  Future<void> _downloadOnlineItem(CatalogItem item) async {
+    try {
+      final result = await _onlineSearch.downloadItem(item, library);
+      if (!mounted || result == null) return;
+      setState(() => _tracks = library.tracks());
+      if (result.added > 0) {
+        _notice('Downloaded ${item.title} to your offline library.');
+      } else if (result.duplicates > 0) {
+        _notice('${item.title} is already in your offline library.');
+      } else {
+        _notice('Could not save ${item.title}.');
+      }
+    } on OpenSubsonicException catch (error) {
+      if (mounted) _notice(error.message);
+    } on Exception {
+      if (mounted) _notice('Could not download ${item.title}.');
+    }
+  }
+
   Widget _searchView() {
     final query = _search.text.trim();
+    final offlineMatches =
+        query.isEmpty ||
+            (_searchScope != SearchScope.all &&
+                _searchScope != SearchScope.offline)
+        ? const <LocalTrack>[]
+        : library.tracks(query: query);
+    final cloudMatches =
+        query.isEmpty ||
+            (_searchScope != SearchScope.all &&
+                _searchScope != SearchScope.cloud)
+        ? const <CatalogItem>[]
+        : _onlineSearch.searchCloud(query, _sync, _tracks);
+    final onlineMatches =
+        query.isEmpty ||
+            _searchScope == SearchScope.offline ||
+            _searchScope == SearchScope.cloud
+        ? const <CatalogItem>[]
+        : _onlineSearch.onlineItems.where((item) {
+            if (_searchScope == SearchScope.opensubsonic) {
+              return item.source == ProviderSource.opensubsonic;
+            }
+            if (_searchScope == SearchScope.catalog) {
+              return item.source != ProviderSource.opensubsonic;
+            }
+            return true;
+          }).toList();
+
+    final scopes = [
+      SearchScope.all,
+      SearchScope.offline,
+      if (_sync?.active == true) SearchScope.cloud,
+      if (_onlineSearch.serverConnected) SearchScope.opensubsonic,
+      SearchScope.catalog,
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TextField(
           controller: _search,
           autofocus: true,
-          onChanged: (_) => setState(() {}),
+          textInputAction: TextInputAction.search,
+          onChanged: _onSearchChanged,
+          onSubmitted: (_) => _runOnlineSearchNow(),
           decoration: InputDecoration(
             labelText: 'Find tracks, artists or albums',
             prefixIcon: const Icon(Icons.search_rounded),
             suffixIcon: query.isEmpty
                 ? null
-                : IconButton(
-                    tooltip: 'Clear search',
-                    icon: const Icon(Icons.close_rounded),
-                    onPressed: () => setState(_search.clear),
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Search online',
+                        icon: const Icon(Icons.travel_explore_rounded),
+                        onPressed: _runOnlineSearchNow,
+                      ),
+                      IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () {
+                          _searchDebounce?.cancel();
+                          _search.clear();
+                          _onlineSearch.clearOnline();
+                          setState(() {});
+                        },
+                      ),
+                    ],
                   ),
           ),
         ),
-        const SizedBox(height: 15),
+        const SizedBox(height: 10),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final scope in scopes)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(scope.label),
+                    selected: _searchScope == scope,
+                    onSelected: (_) {
+                      _searchDebounce?.cancel();
+                      setState(() => _searchScope = scope);
+                      if (query.isNotEmpty &&
+                          scope != SearchScope.offline &&
+                          scope != SearchScope.cloud) {
+                        _onlineSearch.searchOnline(query, scope: scope);
+                      }
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (_onlineSearch.searching)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: LinearProgressIndicator(
+              semanticsLabel: 'Searching online music catalogs',
+            ),
+          ),
+        const SizedBox(height: 10),
         Expanded(
-          child: _trackList(
-            query.isEmpty ? const [] : library.tracks(query: query),
-            empty: query.isEmpty
-                ? 'Search your offline library.'
-                : 'No tracks match your search.',
+          child: _searchResultsList(
+            query: query,
+            offline: offlineMatches,
+            cloud: cloudMatches,
+            online: onlineMatches,
           ),
         ),
       ],
     );
   }
 
+  Widget _searchResultsList({
+    required String query,
+    required List<LocalTrack> offline,
+    required List<CatalogItem> cloud,
+    required List<CatalogItem> online,
+  }) {
+    if (query.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(20),
+          child: Text(
+            'Search your offline library, synced cloud likes, or online catalogs.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: mutedColor),
+          ),
+        ),
+      );
+    }
+    if (offline.isEmpty &&
+        cloud.isEmpty &&
+        online.isEmpty &&
+        !_onlineSearch.searching) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            _onlineSearch.onlineError ?? 'No tracks match your search.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: mutedColor),
+          ),
+        ),
+      );
+    }
+    return ListView(
+      children: [
+        if (offline.isNotEmpty) ...[
+          _section('Offline library'),
+          _trackRows(offline),
+        ],
+        if (cloud.isNotEmpty) ...[
+          _section('Synced cloud'),
+          for (final item in cloud) _catalogRow(item),
+        ],
+        if (online.isNotEmpty) ...[
+          _section('Online results'),
+          if (_onlineSearch.correctedQuery case final corrected?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+              child: Text(
+                'Showing closest matches for "$corrected"',
+                style: const TextStyle(color: cyanColor, fontSize: 13),
+              ),
+            ),
+          for (final item in online) _catalogRow(item),
+          if (_onlineSearch.attribution case final attribution?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 6, 6, 12),
+              child: Text(
+                attribution,
+                style: const TextStyle(color: mutedColor, fontSize: 12),
+              ),
+            ),
+        ] else if (_onlineSearch.onlineError case final error?)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+            child: Text(error, style: const TextStyle(color: mutedColor)),
+          ),
+      ],
+    );
+  }
+
+  Widget _catalogRow(CatalogItem item) {
+    final match = findBestLocalMatch(item, _tracks);
+    final localMatch =
+        match.confidence == MatchConfidence.exact ||
+            match.confidence == MatchConfidence.high
+        ? match.track
+        : null;
+    final active =
+        localMatch != null && localMatch.id == playback.current?.id ||
+        item.key == playback.activeId;
+    final downloading = _onlineSearch.isDownloading(item);
+    final metaParts = [
+      if (item.detail.isNotEmpty) item.detail,
+      if (localMatch != null)
+        'In library'
+      else
+        item.attributionLabel ?? item.source.label,
+      if (item.qualityLabel case final quality? when localMatch == null)
+        quality,
+      if (item.variant != RecordingVariant.studio) item.variant.label,
+      if (item.duration case final dur?) formatPosition(dur),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Material(
+        color: active ? const Color(0x29a396fa) : const Color(0x44131b2e),
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          selected: active,
+          leading: TrackArtwork(
+            size: 41,
+            path: localMatch?.coverPath,
+            url: item.artworkUrl,
+            radius: 12,
+          ),
+          title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            metaParts.join(' · '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: mutedColor),
+          ),
+          onTap: () => _playOnlineItem(item),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_resolvingKey == item.key)
+                const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              else if (localMatch != null || item.streamable)
+                IconButton(
+                  tooltip: localMatch != null ? 'Play offline copy' : 'Play',
+                  onPressed: () => _playOnlineItem(item),
+                  icon: const Icon(
+                    Icons.play_arrow_rounded,
+                    color: accentColor,
+                  ),
+                )
+              else
+                IconButton(
+                  tooltip: 'Find full track',
+                  icon: const Icon(Icons.search_rounded),
+                  onPressed: () => _playOnlineItem(item),
+                ),
+              if (localMatch == null && item.downloadable)
+                IconButton(
+                  tooltip: 'Download offline',
+                  onPressed: downloading
+                      ? null
+                      : () => _downloadOnlineItem(item),
+                  icon: downloading
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator.adaptive(
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Icon(Icons.download_rounded, color: cyanColor),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _settings() => ListView(
     children: [
+      if (widget.account case final account?)
+        ListTile(
+          leading: const Icon(
+            Icons.account_circle_outlined,
+            color: accentColor,
+          ),
+          title: const Text('REVOLVIX account'),
+          subtitle: Text(
+            account.user?.email ?? 'Sign in to sync likes and resume points',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push<void>(
+            context,
+            MaterialPageRoute(builder: (_) => AccountPage(account: account)),
+          ),
+        ),
+      if (widget.accountConfigurationError)
+        const ListTile(
+          leading: Icon(Icons.cloud_off_outlined),
+          title: Text('Online account setup failed'),
+          subtitle: Text('Check the configured server and secure storage.'),
+        ),
+      ListTile(
+        leading: const Icon(Icons.dns_outlined, color: cyanColor),
+        title: const Text('Personal media server'),
+        subtitle: Text(
+          _onlineSearch.openSubsonic?.config.origin.host ??
+              'Connect an OpenSubsonic or Navidrome server',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => MediaServerPage(search: _onlineSearch),
+          ),
+        ),
+      ),
       LiquidGlassContainer(
         effects: _effects,
         padding: const EdgeInsets.all(6),
@@ -646,6 +1180,11 @@ class _LibraryShellState extends State<LibraryShell> {
       listenable: playback,
       builder: (context, _) {
         final active = track.id == playback.current?.id;
+        final sync = _sync;
+        final cloudLiked = sync != null && sync.active;
+        final liked = cloudLiked
+            ? sync.isLiked(track.id)
+            : _tracks.any((item) => item.id == track.id && item.liked);
         return Padding(
           padding: const EdgeInsets.only(bottom: 5),
           child: Material(
@@ -676,19 +1215,22 @@ class _LibraryShellState extends State<LibraryShell> {
                   ? playback.toggle()
                   : playback.playTracks(tracks, index),
               trailing: IconButton(
-                tooltip:
-                    _tracks.any((item) => item.id == track.id && item.liked)
-                    ? 'Remove from liked songs'
-                    : 'Like song',
-                onPressed: () {
-                  final liked = _tracks.any(
-                    (item) => item.id == track.id && item.liked,
-                  );
-                  library.setLiked(track.id, !liked);
-                  setState(() => _tracks = library.tracks());
-                },
+                tooltip: liked ? 'Remove from liked songs' : 'Like song',
+                onPressed: sync?.status == SyncStatus.revoked
+                    ? null
+                    : () {
+                        if (cloudLiked) {
+                          sync.setFavorite(
+                            TrackMetadata.fromLocal(track),
+                            !liked,
+                          );
+                        } else {
+                          library.setLiked(track.id, !liked);
+                          setState(() => _tracks = library.tracks());
+                        }
+                      },
                 icon: Icon(
-                  _tracks.any((item) => item.id == track.id && item.liked)
+                  liked
                       ? Icons.favorite_rounded
                       : Icons.favorite_border_rounded,
                   size: 20,
@@ -704,6 +1246,10 @@ class _LibraryShellState extends State<LibraryShell> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _sync?.removeListener(_updateCloud);
+    (widget.search ?? _ownedSearch)?.removeListener(_updateCloud);
+    _ownedSearch?.dispose();
     _search.dispose();
     super.dispose();
   }

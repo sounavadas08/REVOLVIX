@@ -6,11 +6,13 @@ REVOLVIX is a native Flutter music library and player for Windows and Android. T
 
 Import individual tracks on Windows or Android, or scan a selected folder on Windows. Search the local catalog, like recordings, view recent plays and resume the last recording. The player supports queue selection and reordering, seeking, repeat, shuffle, speed and volume. The visual system samples available artwork and offers reduced motion and a lower-effects mode.
 
-Spotify, REVOLVIX accounts, remote media providers, cross-device sync, advanced DSP and the remaining platform features are future phases. The PostgreSQL migration defines the initial account schema for those phases. See the [roadmap](.planning/ROADMAP.md), [provider policy](docs/provider-policy.md) and [privacy notes](docs/privacy.md).
+The online build supports optional REVOLVIX email accounts, favorite and resume-point sync, and linked-device management. It requires a Supabase project and both migrations. [Online setup](docs/online-setup.md)
+
+Spotify, remote streaming, shared playlists, active playback transfer, advanced DSP and the remaining platform features are future phases. See the [roadmap](.planning/ROADMAP.md), [provider policy](docs/provider-policy.md) and [privacy notes](docs/privacy.md).
 
 ## Toolchain and build
 
-Use Flutter 3.50.3 with Dart 3.14.3. On Windows install Visual Studio's Desktop development with C++ workload, including its CMake component, and enable Windows Developer Mode for Flutter's plugin symlinks. Android uses JDK 21, SDK platform/API 36, Build Tools 36.0.0 and NDK 28.2.13676358. Verify toolchain paths with `flutter doctor -v`. [Windows setup](https://docs.flutter.dev/platform-integration/windows/setup) · [Android setup](https://docs.flutter.dev/platform-integration/android/setup)
+Use Flutter 3.50.3 with Dart 3.14.3. On Windows install Visual Studio's Desktop development with C++ workload and enable Windows Developer Mode for Flutter's plugin symlinks. Include the CMake and C++ ATL x64/x86 components for the Windows secure-storage plugin. Android uses JDK 21, SDK platform/API 36, Build Tools 36.0.0 and NDK 28.2.13676358. Verify toolchain paths with `flutter doctor -v`. [Windows setup](https://docs.flutter.dev/platform-integration/windows/setup) · [Visual Studio components](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2026) · [Android setup](https://docs.flutter.dev/platform-integration/android/setup)
 
 If Kotlin reports an incremental cache error on a Windows project drive that differs from the Dart package cache drive, set `PUB_CACHE` to a directory on the project drive and rerun `flutter pub get`.
 

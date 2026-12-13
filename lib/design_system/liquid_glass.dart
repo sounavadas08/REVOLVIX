@@ -291,11 +291,13 @@ class TrackArtwork extends StatelessWidget {
     super.key,
     required this.size,
     this.path,
+    this.url,
     this.radius = 14,
   });
 
   final double size;
   final String? path;
+  final String? url;
   final double radius;
 
   @override
@@ -310,20 +312,28 @@ class TrackArtwork extends StatelessWidget {
       ),
       child: Center(child: RevolvixMark(size: size * .55)),
     );
+    final cacheWidth = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: SizedBox.square(
         dimension: size,
-        child: path == null
-            ? fallback
-            : Image.file(
+        child: path != null
+            ? Image.file(
                 File(path!),
                 fit: BoxFit.cover,
                 excludeFromSemantics: true,
-                cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
-                    .ceil(),
+                cacheWidth: cacheWidth,
                 errorBuilder: (_, _, _) => fallback,
-              ),
+              )
+            : url != null
+            ? Image.network(
+                url!,
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
+                cacheWidth: cacheWidth,
+                errorBuilder: (_, _, _) => fallback,
+              )
+            : fallback,
       ),
     );
   }

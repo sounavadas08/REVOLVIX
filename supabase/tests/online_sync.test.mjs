@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+
+const baseline = new URL('../migrations/202612130001_library_schema.sql', import.meta.url);
+const online = new URL('../migrations/202612130002_online_sync.sql', import.meta.url);
+
+test('Cloud sync uses authorized, ordered and repeatable account changes', async (suite) => {
+  const db = new PGlite();
+  suite.after(() => db.close());
+
+  // Mirror the roles and signed claim helpers used by the Supabase Data API.
+  await db.exec(`
+    create role anon;
+    create role authenticated;
+    create role service_role bypassrls;
+    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+    alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+    create schema auth;
+    grant usage on schema auth to anon, authenticated, service_role;
+    create table auth.users (id uuid primary key);
+    create table auth.sessions (id uuid primary key, user_id uuid references auth.users on delete cascade);
+    create function auth.jwt() returns jsonb language sql stable as
+      $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
+    create function auth.uid() returns uuid language sql stable as
+      $$ select (auth.jwt() ->> 'sub')::uuid $$;
+  `);
+  await db.exec(await readFile(baseline, 'utf8'));
+  await db.exec(await readFile(online, 'utf8'));
+
+  const owner = randomUUID();
+  const otherOwner = randomUUID();
+  const windows = { owner, session: randomUUID(), device: randomUUID(), platform: 'windows' };
+  const phone = { owner, session: randomUUID(), device: randomUUID(), platform: 'android' };
+  const stranger = {
+    owner: otherOwner, session: randomUUID(), device: randomUUID(), platform: 'windows',
+  };
+  const replacement = { ...phone, session: randomUUID(), device: randomUUID() };
+  await db.query('insert into auth.users values ($1), ($2)', [owner, otherOwner]);
+  for (const device of [windows, phone, stranger, replacement]) {
+    await db.query('insert into auth.sessions values ($1, $2)', [device.session, device.owner]);
+  }
+
+  async function as(device, callback, role = 'authenticated', anonymous = false) {
+    await db.exec('set role ' + role);
+    try {
+      const claims = device ? {
+        sub: device.owner,
+        session_id: device.session,
+        is_anonymous: anonymous,
+      } : {};
+      await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify(claims)]);
+      return await callback();
+    } finally {
+      await db.exec('reset role');
+    }
+  }
+
+  async function select(sql, args) {
+    return (await db.query(sql, args)).rows[0].result;
+  }
+
+  function register(device, id = device.device, anonymous = false) {
+    return as(device, () => select(
+      'select public.revolvix_sync_register_device($1, $2, $3) as result',
+      [id, device.platform, device.platform],
+    ), 'authenticated', anonymous);
+  }
+
+  function pull(device, after = 0, limit = 100) {
+    return as(device, () => select(
+      'select public.revolvix_sync_pull($1, $2, $3) as result',
+      [device.device, after, limit],
+    ));
+  }
+
+  function apply(device, kind, base, data, mutation = randomUUID()) {
+    return as(device, () => select(
+      'select public.revolvix_sync_apply($1, $2, $3, $4, $5::jsonb) as result',
+      [device.device, mutation, kind, base, JSON.stringify(data)],
+    ));
+  }
+
+  function revoke(device, target) {
+    return as(device, () => select(
+      'select public.revolvix_sync_revoke_device($1, $2) as result',
+      [device.device, target],
+    ));
+  }
+
+  await suite.test('RPC execution and device binding are scoped to real signed-in sessions', async () => {
+    for (const role of ['anon', 'service_role']) {
+      await assert.rejects(
+        as(null, () => db.query('select public.revolvix_sync_pull($1, 0)', [windows.device]), role),
+        { code: '42501' },
+      );
+    }
+    await assert.rejects(pull(windows), { code: '42501', message: 'revolvix_device_unavailable' });
+    await assert.rejects(register(windows, windows.device, true), { code: '28000' });
+    await assert.rejects(register({ ...windows, session: randomUUID() }), { code: '28000' });
+    assert.deepEqual(await register(windows), { device_id: windows.device });
+    assert.deepEqual(await register(windows), { device_id: windows.device });
+    assert.deepEqual(await register(phone), { device_id: phone.device });
+    await assert.rejects(register(phone, windows.device), { code: '42501' });
+    await assert.rejects(register(stranger, windows.device), { code: '42501' });
+    await register(stranger);
+    await assert.rejects(pull({ ...stranger, device: windows.device }), { code: '42501' });
+    assert.deepEqual(await pull(windows), { cursor: 0, has_more: false, changes: [] });
+  });
+
+  const first = {
+    track_key: 'a'.repeat(64), title: 'First song', artist: 'REVOLVIX', album: '',
+    duration_ms: 78000, liked: true,
+  };
+  const second = { ...first, track_key: 'b'.repeat(64), title: 'Second song' };
+  let firstRevision;
+  let secondRevision;
+  let resumeRevision;
+
+  await suite.test('favorites are shared, private, idempotent and protected from stale writes', async () => {
+    const mutation = randomUUID();
+    const applied = await apply(windows, 'favorite', 0, first, mutation);
+    assert.equal(applied.status, 'applied');
+    firstRevision = applied.revision;
+    assert.deepEqual(await apply(windows, 'favorite', 0, first, mutation), applied);
+    await assert.rejects(apply(windows, 'favorite', 0, { ...first, liked: false }, mutation),
+      { code: '22023', message: 'revolvix_mutation_id_reused' });
+    await assert.rejects(apply(phone, 'favorite', 0, first, mutation), { code: '22023' });
+    const conflict = randomUUID();
+    assert.deepEqual(await apply(phone, 'favorite', 0, { ...first, liked: false }, conflict), {
+      status: 'conflict',
+    });
+    const mobilePage = await pull(phone);
+    assert.equal(mobilePage.changes[0].data.liked, true);
+    assert.equal(mobilePage.changes[0].revision, firstRevision);
+    assert.equal((await pull(stranger)).changes.length, 0);
+    assert.deepEqual(await as(stranger, async () => (await db.query(
+      'select source_key from public.revolvix_library_items',
+    )).rows), []);
+
+    const unlike = await apply(phone, 'favorite', firstRevision, { ...first, liked: false });
+    assert.equal(unlike.status, 'applied');
+    assert.deepEqual(await apply(phone, 'favorite', 0, { ...first, liked: false }, conflict), {
+      status: 'conflict',
+    });
+    firstRevision = unlike.revision;
+    secondRevision = (await apply(windows, 'favorite', 0, second)).revision;
+    const ownerPage = await pull(windows, 0, 1);
+    assert.deepEqual(ownerPage.changes.map((item) => item.revision), [firstRevision]);
+    assert.equal(ownerPage.changes[0].data.liked, false);
+    assert.equal(ownerPage.has_more, true);
+    const next = await pull(windows, ownerPage.cursor, 1);
+    assert.deepEqual(next.changes.map((item) => item.revision), [secondRevision]);
+    assert.equal(next.has_more, false);
+  });
+
+  await suite.test('resume snapshots keep the creating device and replace only the latest marker', async () => {
+    const { liked, ...track } = first;
+    const position = { ...track, position_ms: 5000 };
+    const initial = await apply(windows, 'resume', 0, position);
+    const fromPhone = await pull(phone, secondRevision);
+    assert.equal(fromPhone.changes[0].data.device_id, windows.device);
+    assert.equal(fromPhone.changes[0].data.position_ms, 5000);
+    assert.ok(!Number.isNaN(Date.parse(fromPhone.changes[0].data.updated_at)));
+    const next = await apply(phone, 'resume', initial.revision, { ...position, position_ms: 7500 });
+    resumeRevision = next.revision;
+    assert.deepEqual(await apply(windows, 'resume', initial.revision, position), { status: 'conflict' });
+    const deltas = await pull(windows, secondRevision);
+    assert.deepEqual(deltas.changes.map((item) => item.revision), [resumeRevision]);
+    assert.equal(deltas.changes[0].data.device_id, phone.device);
+    assert.equal(deltas.changes[0].data.position_ms, 7500);
+  });
+
+  await suite.test('malformed input and direct writes are denied without changing the cursor', async () => {
+    await assert.rejects(apply(windows, 'favorite', firstRevision, { ...first, media_uri: 'file:///song' }),
+      { code: '22023' });
+    await assert.rejects(apply(windows, 'favorite', firstRevision, { ...first, duration_ms: 2147483648 }),
+      { code: '22023' });
+    await assert.rejects(apply(windows, 'favorite', firstRevision, { ...first, liked: 'true' }),
+      { code: '22023' });
+    await assert.rejects(pull(windows, 0, 101), { code: '22023' });
+    await assert.rejects(as(windows, () => db.exec('delete from public.revolvix_favorites')),
+      { code: '42501' });
+    await assert.rejects(as(windows, () => db.exec('select * from revolvix_private.sync_changes')),
+      { code: '42501' });
+    await assert.rejects(as(windows, () => db.exec('select * from revolvix_private.mutation_receipts')),
+      { code: '42501' });
+    assert.deepEqual(await pull(windows, resumeRevision), { cursor: resumeRevision, has_more: false, changes: [] });
+  });
+
+  await suite.test('revocation clears active leases and disables the bound session', async () => {
+    await db.query(`
+      insert into public.revolvix_playback_states
+        (id, status, active_device_id, lease_generation, lease_expires_at, revision)
+      values ($1, 'paused', $2, 1, now() + interval '5 minutes', $3)
+    `, [owner, phone.device, resumeRevision]);
+    await assert.rejects(revoke(windows, windows.device), { code: '22023' });
+    await assert.rejects(revoke(windows, stranger.device), { code: '42501' });
+    assert.deepEqual(await revoke(windows, phone.device), { device_id: phone.device });
+    assert.deepEqual(await revoke(windows, phone.device), { device_id: phone.device });
+    assert.deepEqual((await db.query(`
+      select active_device_id, lease_expires_at, lease_generation from public.revolvix_playback_states
+      where id = $1
+    `, [owner])).rows[0], { active_device_id: null, lease_expires_at: null, lease_generation: 2 });
+    await assert.rejects(pull(phone), { code: '42501' });
+    await assert.rejects(apply(phone, 'favorite', firstRevision, first), { code: '42501' });
+    await assert.rejects(register(phone, windows.device), { code: '42501' });
+    await assert.rejects(register(phone, randomUUID()), { code: '42501' });
+    await assert.rejects(register(replacement, phone.device), { code: '42501' });
+    await register(replacement);
+    assert.equal((await pull(replacement)).changes.length, 3);
+    await db.query('delete from auth.sessions where id = $1', [replacement.session]);
+    await assert.rejects(pull(replacement), { code: '28000' });
+  });
+
+  await suite.test('account deletion clears the private projection and device bindings', async () => {
+    await db.query('delete from auth.users where id = $1', [owner]);
+    for (const table of ['sync_changes', 'sync_device_sessions', 'mutation_receipts']) {
+      const deleted = await db.query(`select 1 from revolvix_private.${table} where owner_id = $1`, [owner]);
+      assert.equal(deleted.rows.length, 0);
+    }
+  });
+});

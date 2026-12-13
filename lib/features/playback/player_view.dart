@@ -23,8 +23,9 @@ class PlaybackDock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final track = playback.current;
-    if (track == null) return const SizedBox.shrink();
+    if (!playback.hasTrack) return const SizedBox.shrink();
+    final title = playback.activeTitle ?? 'Now Playing';
+    final artist = playback.activeArtist ?? '';
     return LiquidGlassContainer(
       effects: effects,
       radius: 27,
@@ -37,7 +38,12 @@ class PlaybackDock extends StatelessWidget {
               onTap: openPlayer,
               child: Row(
                 children: [
-                  TrackArtwork(size: 48, path: track.coverPath, radius: 14),
+                  TrackArtwork(
+                    size: 48,
+                    path: playback.activeCoverPath,
+                    url: playback.activeCoverUrl,
+                    radius: 14,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -45,13 +51,13 @@ class PlaybackDock extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          track.title,
+                          title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         Text(
-                          track.artist.isEmpty ? 'Now Playing' : track.artist,
+                          artist.isEmpty ? 'Now Playing' : artist,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -100,10 +106,11 @@ class PlayerView extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: playback,
     builder: (context, _) {
-      final track = playback.current;
-      if (track == null) {
+      if (!playback.hasTrack) {
         return const Center(child: Text('Select a track to play.'));
       }
+      final title = playback.activeTitle ?? 'Now Playing';
+      final detail = playback.activeSubtitle;
       return SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -119,7 +126,8 @@ class PlayerView extends StatelessWidget {
                       Center(
                         child: LayoutBuilder(
                           builder: (context, box) => TrackArtwork(
-                            path: track.coverPath,
+                            path: playback.activeCoverPath,
+                            url: playback.activeCoverUrl,
                             size: box.maxWidth
                                 .clamp(1, wide ? 285 : 340)
                                 .toDouble(),
@@ -129,13 +137,13 @@ class PlayerView extends StatelessWidget {
                       ),
                       const SizedBox(height: 23),
                       Text(
-                        track.title,
+                        title,
                         style: Theme.of(context).textTheme.headlineSmall
                             ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                      if (track.detail.isNotEmpty)
+                      if (detail.isNotEmpty)
                         Text(
-                          track.detail,
+                          detail,
                           style: const TextStyle(color: mutedColor),
                         ),
                       if (playback.error case final error?)

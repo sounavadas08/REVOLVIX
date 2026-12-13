@@ -7,6 +7,8 @@ import 'package:file_selector/file_selector.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
+import '../providers/recording_matcher.dart';
+
 class LocalTrack {
   const LocalTrack({
     required this.id,
@@ -105,19 +107,32 @@ class LocalLibrary {
   }
 
   List<LocalTrack> tracks({String query = '', bool likedOnly = false}) {
-    final words = query.trim().toLowerCase().split(RegExp(r'\s+'));
+    final trimmed = query.trim();
     final rows = _db.select(
       'SELECT * FROM tracks WHERE liked >= ? ORDER BY added_at DESC, title COLLATE NOCASE',
       [likedOnly ? 1 : 0],
     );
-    return rows
-        .map(_readTrack)
-        .where((track) {
-          final labels = '${track.title} ${track.artist} ${track.album}'
-              .toLowerCase();
-          return words.every(labels.contains);
-        })
-        .toList(growable: false);
+    final all = rows.map(_readTrack).toList(growable: false);
+    if (trimmed.isEmpty) return all;
+
+    final words = trimmed.toLowerCase().split(RegExp(r'\s+'));
+    final scored = <({LocalTrack track, double score})>[];
+    for (final track in all) {
+      final labels = '${track.title} ${track.artist} ${track.album}'
+          .toLowerCase();
+      final exact = words.every(labels.contains);
+      final score = scoreTrackQuery(
+        trimmed,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+      );
+      if (exact || score >= 0.56) {
+        scored.add((track: track, score: exact ? 1.0 + score : score));
+      }
+    }
+    scored.sort((a, b) => b.score.compareTo(a.score));
+    return scored.map((entry) => entry.track).toList(growable: false);
   }
 
   List<LocalTrack> recentlyPlayed() => _db

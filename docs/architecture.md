@@ -7,9 +7,9 @@
 | Presentation | Flutter app shell, responsive navigation, design system, feature views, accessibility and routing |
 | Local library | User-selected audio, managed file storage, SQLite index, metadata, search, favorites and history |
 | Playback | A unified controller over one platform player, provider resolution, explicit capabilities, position and transport |
-| Provider connectors | Isolate Spotify, OpenSubsonic, lyrics, search, podcasts and downloads by provider. Reuse common recording identity where permitted |
+| Provider connectors | Isolate Spotify, OpenSubsonic, Audius, Internet Archive, iTunes previews, MusicBrainz, lyrics, search, podcasts and downloads by provider. Reuse common recording identity and matching (`lib/features/providers/`) where permitted |
 | Accounts | Supabase Auth and backend-account lifecycle. Spotify OAuth is an independent connection |
-| Sync | PowerSync projection, validated Supabase mutations, persistent client outbox, devices and playback lease |
+| Sync | Account-scoped SQLite projection, validated Supabase mutations, persistent outbox and linked devices. PowerSync and active playback transfer remain planned |
 
 Provider interfaces have separate jobs. Metadata and search yield metadata records. Playlist adapters perform authorized library mutations. Resolvers return a playable source or a reason it is unavailable. Only playback adapters receive an authorized playable URI. Downloads require their own permission check. Lyrics and podcasts retain origin and attribution. Local paths, credentials and protected media never enter cloud sync.
 
@@ -23,9 +23,9 @@ Use Flutter navigation and scoped state for the initial native destinations. Flu
 
 ## Account and replication model
 
-Local SQLite is authoritative for device-only media, paths and preferences. Cloud PostgreSQL is authoritative for account data. The [initial migration](../supabase/migrations/202612130001_library_schema.sql) provisions account-scoped tables, constraints and RLS. It grants authenticated clients owner-filtered reads. Release mutations require a validated API layer, whose implementation and testing belong to the cloud phases.
+Local SQLite is authoritative for device-only media, paths and preferences. Cloud PostgreSQL is authoritative for account data. The [initial migration](../supabase/migrations/202612130001_library_schema.sql) provisions account-scoped tables, constraints, and RLS. The [online migration](../supabase/migrations/202612130002_online_sync.sql) provides device registration, favorite and paused-resume mutations, and incremental reads.
 
-Use a stable UUID for each device and mutation. Commit optimistic changes and outbox entries in one local transaction. The server authenticates owner and device, validates fields and obtains an owner-scoped transaction lock before allocating a revision. Mutation receipts deduplicate retries. PowerSync provides row projections and reconciliation, including tombstones. Client outbox acknowledgments and server revisions prevent echo loops.
+Each installation and mutation has a stable UUID. The outbox provides the optimistic account view and preserves operations across restarts. The server authenticates the owner and Supabase session, validates fields and obtains an owner-scoped transaction lock before allocating a revision. Mutation receipts deduplicate retries. SQLite reconciles paged revisions and tombstones through the sync RPCs. The client rejects stale writes and retrieves the newer account state.
 
 Use independent stable playlist positions and server revisions. Rebase moves against current neighboring items and atomically rebalance when positions run out. Preserve conflicts on playlist metadata for review. Use append-only, UUID-keyed listening events for statistics. Per-account and per-device settings carry separate scopes.
 

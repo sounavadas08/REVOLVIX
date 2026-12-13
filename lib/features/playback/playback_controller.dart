@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import '../library/local_library.dart';
+import '../providers/provider_contracts.dart';
 
 class PlaybackController extends ChangeNotifier {
   PlaybackController(this.library, {AudioPlayer? player})
@@ -34,9 +35,12 @@ class PlaybackController extends ChangeNotifier {
 
   final LocalLibrary library;
   final AudioPlayer player;
+  final _paused = StreamController<ResumePoint>.broadcast();
+  Stream<ResumePoint> get paused => _paused.stream;
   late final List<StreamSubscription<Object?>> _subscriptions;
   late final Timer _checkpoint;
   List<LocalTrack> _queue = [];
+  CatalogItem? _remoteCurrent;
   bool _busy = false;
   bool _disposed = false;
   String? error;
@@ -50,10 +54,20 @@ class PlaybackController extends ChangeNotifier {
         : _queue[item];
   }
 
+  CatalogItem? get remoteCurrent => _remoteCurrent;
+  bool get hasTrack => current != null || _remoteCurrent != null;
+  String? get activeId => current?.id ?? _remoteCurrent?.key;
+  String? get activeTitle => current?.title ?? _remoteCurrent?.title;
+  String? get activeArtist => current?.artist ?? _remoteCurrent?.artist;
+  String get activeSubtitle => current?.detail ?? _remoteCurrent?.detail ?? '';
+  String? get activeCoverPath => current?.coverPath;
+  String? get activeCoverUrl => current == null ? _remoteCurrent?.artworkUrl : null;
+
   bool get busy => _busy;
   bool get playing =>
       player.playing && player.processingState != ProcessingState.completed;
-  Duration? get duration => player.duration ?? current?.duration;
+  Duration? get duration =>
+      player.duration ?? current?.duration ?? _remoteCurrent?.duration;
 
   Future<void> playTracks(
     List<LocalTrack> tracks,
@@ -68,6 +82,7 @@ class PlaybackController extends ChangeNotifier {
         return;
       }
       await player.pause();
+      _remoteCurrent = null;
       _queue = List.of(tracks);
       await player.setAudioSources(
         tracks.map(_source).toList(),
@@ -75,6 +90,47 @@ class PlaybackController extends ChangeNotifier {
         initialPosition: position,
       );
       _writePosition();
+      _play();
+    });
+  }
+
+  Future<void> playCatalogItem(
+    CatalogItem item,
+    ResolvedPlayback resolved,
+  ) async {
+    if (resolved.localTrack case final local?) {
+      await playTracks([local], 0);
+      return;
+    }
+    final uri = resolved.uri;
+    if (uri == null) {
+      error =
+          resolved.unavailableReason ??
+          'This track cannot be played on this device.';
+      notifyListeners();
+      return;
+    }
+    await _command(() async {
+      _writePosition();
+      await player.pause();
+      _queue = [];
+      _remoteCurrent = item;
+      await player.setAudioSource(
+        AudioSource.uri(
+          uri,
+          headers: resolved.headers.isEmpty ? null : resolved.headers,
+          tag: MediaItem(
+            id: item.key,
+            title: item.title,
+            artist: item.artist.isEmpty ? null : item.artist,
+            album: item.album.isEmpty ? null : item.album,
+            duration: item.duration,
+            artUri: item.artworkUrl == null
+                ? null
+                : Uri.tryParse(item.artworkUrl!),
+          ),
+        ),
+      );
       _play();
     });
   }
@@ -95,10 +151,14 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> toggle() => _command(() async {
-    if (current == null) return;
+    if (!hasTrack) return;
+    final track = current;
     if (playing) {
       await player.pause();
       _writePosition();
+      if (track != null && !_disposed) {
+        _paused.add((track: track, position: player.position));
+      }
     } else {
       if (player.processingState == ProcessingState.completed) {
         await player.seek(Duration.zero);
@@ -114,13 +174,13 @@ class PlaybackController extends ChangeNotifier {
   });
 
   Future<void> seek(Duration position) => _command(() async {
-    if (current == null) return;
+    if (!hasTrack) return;
     await player.seek(position);
     _writePosition();
   });
 
   Future<void> previous() => _command(() async {
-    if (current == null) return;
+    if (!hasTrack) return;
     if (player.hasPrevious && player.position < const Duration(seconds: 3)) {
       await player.seekToPrevious();
     } else {
@@ -133,7 +193,7 @@ class PlaybackController extends ChangeNotifier {
   });
 
   Future<void> shuffle() => _command(() async {
-    if (current == null) return;
+    if (!hasTrack) return;
     final enabled = !player.shuffleModeEnabled;
     if (enabled) await player.shuffle();
     await player.setShuffleModeEnabled(enabled);
@@ -196,6 +256,7 @@ class PlaybackController extends ChangeNotifier {
       unawaited(stream.cancel());
     }
     unawaited(player.dispose());
+    unawaited(_paused.close());
     super.dispose();
   }
 }

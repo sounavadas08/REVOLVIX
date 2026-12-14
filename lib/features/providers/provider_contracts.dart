@@ -8,7 +8,8 @@ enum ProviderSource {
   audius('Audius'),
   internetArchive('Internet Archive'),
   itunes('iTunes preview'),
-  musicbrainz('MusicBrainz');
+  musicbrainz('MusicBrainz'),
+  youtube('YouTube');
 
   const ProviderSource(this.label);
   final String label;

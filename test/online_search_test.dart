@@ -14,8 +14,29 @@ import 'package:revolvix/features/providers/online_search_controller.dart';
 import 'package:revolvix/features/providers/opensubsonic_provider.dart';
 import 'package:revolvix/features/providers/provider_contracts.dart';
 import 'package:revolvix/features/providers/recording_matcher.dart';
+import 'package:revolvix/features/providers/youtube_provider.dart';
 
 import 'local_library_test.dart' show testWave;
+
+class _FakeYtDlpRunner implements YtDlpRunner {
+  _FakeYtDlpRunner({this.onRun});
+
+  final YtDlpResult Function(List<String> args)? onRun;
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<YtDlpResult> run(
+    List<String> args, {
+    String? workingDirectory,
+    Duration? timeout,
+  }) async {
+    final handler = onRun;
+    if (handler != null) return handler(args);
+    return const YtDlpResult(exitCode: 0, stdout: '', stderr: '');
+  }
+}
 
 class _FakeHttpClient implements HttpClient {
   _FakeHttpClient(this.responder);
@@ -316,6 +337,7 @@ void main() {
       internetArchive: archive,
       itunes: itunes,
       musicBrainz: mb,
+      youtube: YouTubeProvider(runner: _FakeYtDlpRunner()),
       serverStore: store,
     );
     addTearDown(controller.dispose);
@@ -386,6 +408,7 @@ void main() {
       musicBrainz: MusicBrainzProvider(
         client: _FakeHttpClient((_, _) => (status: 200, body: '{"recordings":[]}')),
       ),
+      youtube: YouTubeProvider(runner: _FakeYtDlpRunner()),
       serverStore: _InMemoryServerStore(),
     );
     addTearDown(controller.dispose);
@@ -529,6 +552,29 @@ void main() {
     expect(localFuzzy.map((track) => track.title), contains('Midnight City'));
     expect(localFuzzy.first.title, 'Midnight City');
 
+    YtDlpResult youtubeRunner(List<String> args) {
+      final searchArg = args.firstWhere(
+        (arg) => arg.startsWith('ytsearch'),
+        orElse: () => '',
+      );
+      // Only the corrected query finds the recording; the typo finds nothing,
+      // mirroring how the correction path is exercised for other providers.
+      if (!searchArg.contains('ytsearch15:Midnight City M83')) {
+        return const YtDlpResult(exitCode: 0, stdout: '', stderr: '');
+      }
+      return YtDlpResult(
+        exitCode: 0,
+        stdout: jsonEncode({
+          'id': 'yt-mid',
+          'title': 'Midnight City',
+          'uploader': 'M83',
+          'duration': 243,
+          'thumbnail': 'https://i.ytimg.com/vi/yt-mid/hqdefault.jpg',
+        }),
+        stderr: '',
+      );
+    }
+
     final controller = OnlineSearchController(
       audius: AudiusProvider(
         client: _FakeHttpClient((uri, _) {
@@ -577,6 +623,7 @@ void main() {
           );
         }),
       ),
+      youtube: YouTubeProvider(runner: _FakeYtDlpRunner(onRun: youtubeRunner)),
       serverStore: _InMemoryServerStore(),
     );
     addTearDown(controller.dispose);

@@ -34,13 +34,14 @@ void main() {
         home: LibraryShell(library: library, playback: playback),
       ),
     );
-    await tester.tap(find.text('Search'));
+    await tester.tap(find.byIcon(Icons.search_rounded));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'studio');
     await tester.pumpAndSettle();
     expect(find.text('Studio take'), findsOneWidget);
     await tester.tap(find.byTooltip('Like song'));
-    await tester.tap(find.text('Liked'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.favorite_border_rounded));
     await tester.pumpAndSettle();
     expect(find.text('Studio take'), findsOneWidget);
     expect(find.byTooltip('Remove from liked songs'), findsOneWidget);

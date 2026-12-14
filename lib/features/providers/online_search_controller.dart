@@ -11,6 +11,7 @@ import 'musicbrainz_provider.dart';
 import 'opensubsonic_provider.dart';
 import 'provider_contracts.dart';
 import 'recording_matcher.dart';
+import 'youtube_provider.dart';
 
 enum SearchScope {
   all('All'),
@@ -29,6 +30,7 @@ class OnlineSearchController extends ChangeNotifier {
     InternetArchiveProvider? internetArchive,
     ItunesPreviewProvider? itunes,
     MusicBrainzProvider? musicBrainz,
+    YouTubeProvider? youtube,
     OpenSubsonicStore? serverStore,
     OpenSubsonicProvider Function(OpenSubsonicConfig config)?
     openSubsonicBuilder,
@@ -36,6 +38,7 @@ class OnlineSearchController extends ChangeNotifier {
        _internetArchive = internetArchive ?? InternetArchiveProvider(),
        _itunes = itunes ?? ItunesPreviewProvider(),
        _musicBrainz = musicBrainz ?? MusicBrainzProvider(),
+       _youtube = youtube ?? YouTubeProvider(),
        _serverStore = serverStore ?? OpenSubsonicStore(),
        _openSubsonicBuilder =
            openSubsonicBuilder ?? ((config) => OpenSubsonicProvider(config));
@@ -44,6 +47,7 @@ class OnlineSearchController extends ChangeNotifier {
   final InternetArchiveProvider _internetArchive;
   final ItunesPreviewProvider _itunes;
   final MusicBrainzProvider _musicBrainz;
+  final YouTubeProvider _youtube;
   final OpenSubsonicStore _serverStore;
   final OpenSubsonicProvider Function(OpenSubsonicConfig config)
   _openSubsonicBuilder;
@@ -212,6 +216,7 @@ class OnlineSearchController extends ChangeNotifier {
           _openSubsonic != null)
         _openSubsonic!,
       if (scope == SearchScope.all || scope == SearchScope.catalog) ...[
+        _youtube,
         _audius,
         _internetArchive,
         _itunes,
@@ -366,7 +371,8 @@ class OnlineSearchController extends ChangeNotifier {
     }
     if (!item.streamable && item.artist.trim().isNotEmpty) {
       final sources = <MetadataSearchProvider>[
-        if (_openSubsonic case final server?) server,
+        ?_openSubsonic,
+        _youtube,
         _audius,
         _internetArchive,
       ];
@@ -395,6 +401,7 @@ class OnlineSearchController extends ChangeNotifier {
       ProviderSource.audius => _audius.resolvePlayback(item),
       ProviderSource.internetArchive => _internetArchive.resolvePlayback(item),
       ProviderSource.itunes => _itunes.resolvePlayback(item),
+      ProviderSource.youtube => _youtube.resolvePlayback(item),
       _ => Future.value(
         const ResolvedPlayback(
           unavailableReason: 'Import this recording or find it on a connected music server to play it.',
@@ -410,6 +417,7 @@ class OnlineSearchController extends ChangeNotifier {
     final MediaDownloader? downloader = switch (item.source) {
       ProviderSource.opensubsonic => _openSubsonic,
       ProviderSource.internetArchive => _internetArchive,
+      ProviderSource.youtube => _youtube,
       _ => null,
     };
     if (downloader == null || _downloading.contains(item.key)) return null;
@@ -426,6 +434,7 @@ class OnlineSearchController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _youtube.close();
     _audius.close();
     _internetArchive.close();
     _itunes.close();

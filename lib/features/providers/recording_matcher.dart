@@ -58,7 +58,9 @@ bool sameCatalogRecording(CatalogItem first, CatalogItem second) {
   final duration = first.duration;
   final otherDuration = second.duration;
   if (duration != null && otherDuration != null &&
-      (duration - otherDuration).inSeconds.abs() > 5) return false;
+      (duration - otherDuration).inSeconds.abs() > 5) {
+    return false;
+  }
   return first.artist.trim().isNotEmpty &&
       key(first.artist) == key(second.artist) &&
       key(first.title) == key(second.title);
@@ -213,7 +215,8 @@ double scoreCatalogRelevance(String query, CatalogItem item) {
   final bonus = switch (item.source) {
     ProviderSource.opensubsonic ||
     ProviderSource.audius ||
-    ProviderSource.internetArchive => 0.04,
+    ProviderSource.internetArchive ||
+    ProviderSource.youtube => 0.04,
     ProviderSource.itunes => 0.01,
     ProviderSource.musicbrainz => -0.08,
     ProviderSource.local || ProviderSource.cloud => 0.02,

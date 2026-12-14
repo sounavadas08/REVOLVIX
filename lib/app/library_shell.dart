@@ -403,7 +403,13 @@ class _LibraryShellState extends State<LibraryShell> {
   Widget _navigation({required bool wide}) {
     final destinations = wide
         ? _Page.values
-        : [_Page.home, _Page.search, _Page.library, _Page.settings];
+        : [
+            _Page.home,
+            _Page.search,
+            _Page.library,
+            _Page.liked,
+            _Page.settings,
+          ];
     final buttons = destinations.map((page) {
       final selected = _page == page;
       return Semantics(

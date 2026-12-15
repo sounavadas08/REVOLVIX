@@ -52,12 +52,12 @@ bool sameCatalogRecording(CatalogItem first, CatalogItem second) {
   if (first.isrc?.isNotEmpty == true && second.isrc?.isNotEmpty == true) {
     return first.isrc!.toUpperCase() == second.isrc!.toUpperCase();
   }
-  String key(String value) => value.toLowerCase().trim().replaceAll(
-    RegExp(r'\s+'), ' ',
-  );
+  String key(String value) =>
+      value.toLowerCase().trim().replaceAll(RegExp(r'\s+'), ' ');
   final duration = first.duration;
   final otherDuration = second.duration;
-  if (duration != null && otherDuration != null &&
+  if (duration != null &&
+      otherDuration != null &&
       (duration - otherDuration).inSeconds.abs() > 5) {
     return false;
   }
@@ -177,7 +177,10 @@ double fuzzyTextScore(String query, String target) {
     tokenTotal += best;
   }
   final avgToken = tokenTotal / qTokens.length;
-  final wholeBigram = _bigramSimilarity(q.replaceAll(' ', ''), t.replaceAll(' ', ''));
+  final wholeBigram = _bigramSimilarity(
+    q.replaceAll(' ', ''),
+    t.replaceAll(' ', ''),
+  );
   return math.max(avgToken, wholeBigram * 0.95).clamp(0.0, 1.0);
 }
 
@@ -219,6 +222,8 @@ double scoreCatalogRelevance(String query, CatalogItem item) {
     ProviderSource.youtube => 0.04,
     ProviderSource.itunes => 0.01,
     ProviderSource.musicbrainz => -0.08,
+    ProviderSource.jiosaavn =>
+      normalizeTrackText(query) == normalizeTrackText(item.title) ? 0.08 : 0.0,
     ProviderSource.local || ProviderSource.cloud => 0.02,
   };
   return (text + bonus).clamp(0.0, 1.1);

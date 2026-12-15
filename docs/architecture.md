@@ -23,7 +23,7 @@ Use Flutter navigation and scoped state for the initial native destinations. Flu
 
 ## Account and replication model
 
-Local SQLite is authoritative for device-only media, paths and preferences. Cloud PostgreSQL is authoritative for account data. The [initial migration](../supabase/migrations/202612130001_library_schema.sql) provisions account-scoped tables, constraints, and RLS. The [online migration](../supabase/migrations/202612130002_online_sync.sql) provides device registration, favorite and paused-resume mutations, and incremental reads.
+Local SQLite is authoritative for device-only media, paths and preferences. Cloud PostgreSQL is authoritative for account data. The [initial migration](../supabase/migrations/202612130001_library_schema.sql) provisions account-scoped tables, constraints, and RLS. The [online migration](../supabase/migrations/202612130002_online_sync.sql) provides device registration, favorite and paused-resume mutations, and incremental reads. The [listening history migration](../supabase/migrations/202612150001_listening_history.sql) adds per-track listening history retention and `public.revolvix_delete_my_account()`.
 
 Each installation and mutation has a stable UUID. The outbox provides the optimistic account view and preserves operations across restarts. The server authenticates the owner and Supabase session, validates fields and obtains an owner-scoped transaction lock before allocating a revision. Mutation receipts deduplicate retries. SQLite reconciles paged revisions and tombstones through the sync RPCs. The client rejects stale writes and retrieves the newer account state.
 

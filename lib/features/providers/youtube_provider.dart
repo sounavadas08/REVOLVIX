@@ -327,42 +327,78 @@ class YouTubeProvider
 
   @override
   Future<ResolvedPlayback> resolvePlayback(CatalogItem item) async {
+    if (Platform.isAndroid) {
+      try {
+        const channel = MethodChannel('revolvix/youtube_resolver');
+        final Map<dynamic, dynamic>? res = await channel.invokeMethod('resolve', {
+          'videoId': item.externalId,
+        });
+        if (res != null && res['url'] != null) {
+          final url = res['url'] as String;
+          final userAgent = res['userAgent'] as String? ?? '';
+          return ResolvedPlayback(
+            uri: Uri.parse(url),
+            headers: userAgent.isNotEmpty ? {'User-Agent': userAgent} : const {},
+          );
+        }
+      } on Object catch (e) {
+        debugPrint('Android InnerTube VISIONOS resolve failed: $e');
+      }
+    }
+
+    // Fallback or Desktop: use existing yt-dlp staging method
     final videoUrl = 'https://www.youtube.com/watch?v=${item.externalId}';
+    final stage = await Directory.systemTemp.createTemp('revolvix-stream-');
+    try {
+      final outputTemplate = p.join(stage.path, '%(id)s.%(ext)s');
+      final result = await _runner.run([
+        '-f',
+        'bestaudio/best',
+        '--extract-audio',
+        '--audio-format',
+        'm4a',
+        '--audio-quality',
+        '5',
+        '-o',
+        outputTemplate,
+        '--no-warnings',
+        videoUrl,
+      ], workingDirectory: stage.path, timeout: const Duration(seconds: 45));
 
-    final result = await _runner.run([
-      '-f',
-      'bestaudio/best',
-      '--get-url',
-      '--no-warnings',
-      videoUrl,
-    ], timeout: const Duration(seconds: 15));
+      if (!result.isSuccess) {
+        await stage.delete(recursive: true);
+        if (RegExp(r'\b403\b').hasMatch(result.stderr)) {
+          return const ResolvedPlayback(
+            accessDenied: true,
+            unavailableReason: 'YouTube declined playback for this recording.',
+          );
+        }
+        return const ResolvedPlayback(
+          unavailableReason: 'YouTube playback is unavailable. Try again later.',
+        );
+      }
 
-    if (!result.isSuccess) {
+      final files = stage
+          .listSync()
+          .whereType<File>()
+          .where((f) {
+            final ext = p.extension(f.path).toLowerCase().replaceFirst('.', '');
+            return LocalLibrary.extensions.contains(ext);
+          })
+          .toList();
+
+      if (files.isEmpty) {
+        return const ResolvedPlayback(
+          unavailableReason: 'No streamable audio file could be prepared.',
+        );
+      }
+
+      return ResolvedPlayback(uri: files.first.uri);
+    } on Object catch (e) {
       return ResolvedPlayback(
-        unavailableReason: 'Could not resolve audio stream: ${result.stderr.trim()}',
+        unavailableReason: 'Failed to prepare stream: $e',
       );
     }
-
-    final urls = const LineSplitter().convert(result.stdout.trim());
-    if (urls.isEmpty || urls.first.trim().isEmpty) {
-      return const ResolvedPlayback(
-        unavailableReason: 'No streamable audio URL returned for this video.',
-      );
-    }
-
-    final streamUri = Uri.tryParse(urls.first.trim());
-    if (streamUri == null) {
-      return const ResolvedPlayback(
-        unavailableReason: 'Invalid stream URL returned by yt-dlp.',
-      );
-    }
-
-    return ResolvedPlayback(
-      uri: streamUri,
-      headers: const {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      },
-    );
   }
 
   @override

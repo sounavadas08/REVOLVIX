@@ -4,7 +4,7 @@ REVOLVIX supports email and password accounts, email link or code confirmation, 
 
 ## Staging project
 
-1. Create a Supabase project and apply both SQL migrations in [supabase/migrations](../supabase/migrations/) in filename order.
+1. Create a Supabase project and apply the SQL migrations in [supabase/migrations](../supabase/migrations/) in filename order.
 2. Enable email sign-in, new user sign-up and email confirmation.
 3. Under **Authentication → URL Configuration → Redirect URLs**, add `revolvix://auth-callback` and `http://127.0.0.1:*/auth-callback` so confirmation and password-reset links return directly to REVOLVIX on Android and Windows.
    - Even without custom redirect URLs, clicking the confirmation link verifies the address on Supabase (you can ignore a `localhost:3000` browser page and sign in inside REVOLVIX), and you can paste a redirect URL or `?code=` value into the app's **Confirm email** / **Reset password** field.

@@ -77,6 +77,23 @@ void main() {
       expect(retry.added, 1);
       expect(await File(track.path).exists(), isTrue);
       expect(library.tracks().single.liked, isTrue);
+
+      final playlist = library.createPlaylist('Late Night');
+      library.addTrackToPlaylist(playlist.id, track.id);
+      expect(library.playlists().single.name, 'Late Night');
+      expect(library.playlists().single.trackCount, 1);
+      expect(library.playlistTracks(playlist.id).single.id, track.id);
+
+      library.renamePlaylist(playlist.id, 'Night Drive');
+      expect(library.playlists().single.name, 'Night Drive');
+
+      library.saveLyrics(track.id, '[00:00.50] Studio tone');
+      expect(library.readSavedLyrics(track.id), '[00:00.50] Studio tone');
+
+      library.removeTrackFromPlaylist(playlist.id, track.id);
+      expect(library.playlistTracks(playlist.id), isEmpty);
+      library.deletePlaylist(playlist.id);
+      expect(library.playlists(), isEmpty);
     },
   );
 }

@@ -203,6 +203,37 @@ void main() {
     },
   );
 
+  test('offline listening history survives sign-out, account switching and restart', () async {
+    final device = await _TestDevice.create(_TestServer());
+    final sync = device.sync..attach('listener');
+    const other = TrackMetadata(
+      key: 'youtube:fixture123',
+      title: 'Second',
+      artist: 'Singer',
+      album: '',
+    );
+    sync.saveCheckpoint(_track, const Duration(milliseconds: 12345));
+    sync.saveCheckpoint(other, const Duration(seconds: 1));
+    sync.saveCheckpoint(other, const Duration(milliseconds: 23456));
+    expect(sync.pending, 2);
+    sync.attach(null);
+    expect(sync.history, isEmpty);
+    sync.attach('other');
+    expect(sync.history, isEmpty);
+    device.close();
+    final restarted = _TestDevice(device.directory, _TestServer());
+    addTearDown(restarted.close);
+    restarted.sync.attach('listener');
+    for (var i = 0; i < 2; i++) {
+      expect(restarted.sync.history.map((p) => p.track.key), [
+        other.key,
+        _track.key,
+      ]);
+      expect(restarted.sync.history.first.position.inMilliseconds, 23456);
+      await restarted.sync.refresh();
+    }
+  });
+
   test('stale favorite changes cannot overwrite a newer change from another device', () async {
     final server = _TestServer();
     final first = await _TestDevice.create(server);
@@ -271,34 +302,41 @@ void main() {
     },
   );
 
-  test('auth verification parser handles OTP codes, redirect URLs and UUID codes', () {
-    expect(
-      isAuthCallbackUri(Uri.parse('revolvix://auth-callback?code=abc')),
-      isTrue,
-    );
-    expect(
-      isAuthCallbackUri(Uri.parse('http://127.0.0.1:54321/auth-callback?code=abc')),
-      isTrue,
-    );
-    expect(
-      isAuthCallbackUri(Uri.parse('https://example.com/auth-callback?code=abc')),
-      isFalse,
-    );
+  test(
+    'auth verification parser handles OTP codes, redirect URLs and UUID codes',
+    () {
+      expect(
+        isAuthCallbackUri(Uri.parse('revolvix://auth-callback?code=abc')),
+        isTrue,
+      );
+      expect(
+        isAuthCallbackUri(
+          Uri.parse('http://127.0.0.1:54321/auth-callback?code=abc'),
+        ),
+        isTrue,
+      );
+      expect(
+        isAuthCallbackUri(
+          Uri.parse('https://example.com/auth-callback?code=abc'),
+        ),
+        isFalse,
+      );
 
-    expect(parseAuthVerificationInput(' 123456 ').otp, '123456');
-    expect(
-      parseAuthVerificationInput(
-        'http://localhost:3000/?code=e538f774-90bd-4f60-bf8b-fa5fba176bd2',
-      ).uri?.queryParameters['code'],
-      'e538f774-90bd-4f60-bf8b-fa5fba176bd2',
-    );
-    expect(
-      parseAuthVerificationInput('e538f774-90bd-4f60-bf8b-fa5fba176bd2').code,
-      'e538f774-90bd-4f60-bf8b-fa5fba176bd2',
-    );
-    final invalid = parseAuthVerificationInput('not-a-code');
-    expect(invalid.otp, isNull);
-    expect(invalid.uri, isNull);
-    expect(invalid.code, isNull);
-  });
+      expect(parseAuthVerificationInput(' 123456 ').otp, '123456');
+      expect(
+        parseAuthVerificationInput(
+          'http://localhost:3000/?code=e538f774-90bd-4f60-bf8b-fa5fba176bd2',
+        ).uri?.queryParameters['code'],
+        'e538f774-90bd-4f60-bf8b-fa5fba176bd2',
+      );
+      expect(
+        parseAuthVerificationInput('e538f774-90bd-4f60-bf8b-fa5fba176bd2').code,
+        'e538f774-90bd-4f60-bf8b-fa5fba176bd2',
+      );
+      final invalid = parseAuthVerificationInput('not-a-code');
+      expect(invalid.otp, isNull);
+      expect(invalid.uri, isNull);
+      expect(invalid.code, isNull);
+    },
+  );
 }

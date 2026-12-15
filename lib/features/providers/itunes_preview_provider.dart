@@ -5,8 +5,10 @@ import 'dart:io';
 import 'provider_contracts.dart';
 import 'recording_matcher.dart';
 
-class ItunesPreviewProvider implements MetadataSearchProvider, PlaybackResolver {
-  ItunesPreviewProvider({HttpClient? client}) : _client = client ?? HttpClient();
+class ItunesPreviewProvider
+    implements MetadataSearchProvider, PlaybackResolver {
+  ItunesPreviewProvider({HttpClient? client})
+    : _client = client ?? HttpClient();
 
   final HttpClient _client;
   static const _timeout = Duration(seconds: 10);
@@ -30,7 +32,10 @@ class ItunesPreviewProvider implements MetadataSearchProvider, PlaybackResolver 
       final request = await _client.getUrl(uri).timeout(_timeout);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final response = await request.close().timeout(_timeout);
-      final raw = await response.transform(utf8.decoder).join().timeout(_timeout);
+      final raw = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(_timeout);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return SearchResults(
           source: source,
@@ -48,10 +53,7 @@ class ItunesPreviewProvider implements MetadataSearchProvider, PlaybackResolver 
         if (item is! Map) continue;
         final id = item['trackId']?.toString();
         final title = item['trackName']?.toString().trim();
-        if (id == null ||
-            id.isEmpty ||
-            title == null ||
-            title.isEmpty) {
+        if (id == null || id.isEmpty || title == null || title.isEmpty) {
           continue;
         }
         final millis = item['trackTimeMillis'];
@@ -59,7 +61,17 @@ class ItunesPreviewProvider implements MetadataSearchProvider, PlaybackResolver 
           '100x100bb',
           '300x300bb',
         );
-        final viewUrl = item['trackViewUrl']?.toString();
+        final viewUrl = Uri.tryParse(item['trackViewUrl']?.toString() ?? '');
+        final officialUrl =
+            viewUrl != null &&
+                viewUrl.scheme == 'https' &&
+                viewUrl.userInfo.isEmpty &&
+                const {
+                  'music.apple.com',
+                  'itunes.apple.com',
+                }.contains(viewUrl.host)
+            ? viewUrl
+            : null;
         items.add(
           CatalogItem(
             source: source,
@@ -72,8 +84,8 @@ class ItunesPreviewProvider implements MetadataSearchProvider, PlaybackResolver 
                 : null,
             artworkUrl: art,
             variant: detectVariant(title),
-            attributionLabel: 'Search for full track',
-            externalUrl: viewUrl == null ? null : Uri.tryParse(viewUrl),
+            attributionLabel: 'Apple Music catalog',
+            externalUrl: officialUrl,
           ),
         );
       }
@@ -100,7 +112,7 @@ class ItunesPreviewProvider implements MetadataSearchProvider, PlaybackResolver 
   @override
   Future<ResolvedPlayback> resolvePlayback(CatalogItem item) async {
     return const ResolvedPlayback(
-      unavailableReason: 'Full track unavailable. Import this recording or connect a music server that has it.',
+      unavailableReason: 'No playable source found for this recording.',
     );
   }
 

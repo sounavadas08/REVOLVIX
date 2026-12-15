@@ -18,9 +18,12 @@ dependencies:
   just_audio_background: 0.0.1-beta.17
   just_audio_windows: ^0.2.4
   material_ui: ^1.1.0
+  flutter_lyric: ^4.1.0
   path: ^1.9.1
   path_provider: ^2.1.6
+  pointycastle: ^4.0.0
   sqlite3: ^3.9.3
+  url_launcher: ^6.3.3
   supabase_flutter: ^2.18.5
 
 dev_dependencies:
@@ -32,5 +35,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/branding/revolvix_mark.png
   shaders:
     - shaders/ambient.frag

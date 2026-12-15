@@ -1,14 +1,58 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
-const canvasColor = Color(0xff090d16);
+const canvasColor = Color(0xff090a0d);
 const textColor = Color(0xfff1f4fc);
 const mutedColor = Color(0xffa5adc2);
-const accentColor = Color(0xffaa9cfb);
-const cyanColor = Color(0xff80d8dd);
+const accentColor = Color(0xff68dc92);
+const cyanColor = Color(0xff93dba7);
+const _defaultSecondary = Color(0xff625d75);
+
+ThemeData revolvixTheme(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  final scheme =
+      ColorScheme.fromSeed(
+        seedColor: const Color(0xff676b75),
+        brightness: brightness,
+      ).copyWith(
+        primary: dark ? accentColor : const Color(0xff19663a),
+        secondary: dark ? cyanColor : const Color(0xff376746),
+        surface: dark ? canvasColor : const Color(0xfffff7e5),
+        onSurface: dark ? textColor : const Color(0xff222123),
+        onSurfaceVariant: dark ? mutedColor : const Color(0xff605c56),
+        surfaceContainerHigh: dark
+            ? const Color(0xff222329)
+            : const Color(0xfff0e8d4),
+      );
+  return ThemeData(
+    colorScheme: scheme,
+    scaffoldBackgroundColor: scheme.surface,
+  );
+}
+
+Future<void> showGlassSheet({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool useSafeArea = true,
+  bool isScrollControlled = false,
+}) => showModalBottomSheet<void>(
+  context: context,
+  useSafeArea: useSafeArea,
+  isScrollControlled: isScrollControlled,
+  backgroundColor: Colors.transparent,
+  barrierColor: const Color(0x32000000),
+  builder: (context) => LiquidGlassContainer(
+    radius: 28,
+    blurSigma: 28,
+    child: Material(type: MaterialType.transparency, child: builder(context)),
+  ),
+);
+
+typedef ArtworkPalette = ({Color primary, Color secondary});
 
 class LiquidGlassContainer extends StatelessWidget {
   const LiquidGlassContainer({
@@ -18,6 +62,9 @@ class LiquidGlassContainer extends StatelessWidget {
     this.padding = EdgeInsets.zero,
     this.effects = true,
     this.tint = accentColor,
+    this.blurSigma = 18,
+    this.borderColor,
+    this.surfaceColors,
   });
 
   final Widget child;
@@ -25,39 +72,54 @@ class LiquidGlassContainer extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final bool effects;
   final Color tint;
+  final double blurSigma;
+  final Color? borderColor;
+  final List<Color>? surfaceColors;
 
   @override
   Widget build(BuildContext context) {
     final corners = BorderRadius.circular(radius);
+    final light = Theme.of(context).brightness == Brightness.light;
+    final colors =
+        surfaceColors ??
+        (light
+            ? [const Color(0xbafffaea), const Color(0xbdeee6cf)]
+            : effects
+            ? [
+                Color.alphaBlend(
+                  tint.withValues(alpha: .025),
+                  const Color(0x70434550),
+                ),
+                const Color(0x80272a33),
+                const Color(0x9916181e),
+              ]
+            : const [Color(0xff24252b), Color(0xff18191e)]);
+
+    // Vertical gradient avoids diagonal OpenGLES banding on software renderers.
     final surface = DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: corners,
         gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: effects
-              ? [
-                  Color.alphaBlend(
-                    tint.withValues(alpha: .14),
-                    const Color(0x45151d32),
-                  ),
-                  const Color(0x68101725),
-                  const Color(0xb3101520),
-                ]
-              : [const Color(0xff1b2335), const Color(0xff111724)],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: colors,
         ),
-        border: Border.all(color: const Color(0x35c4cfff)),
+        border: Border.all(
+          color: borderColor ?? const Color(0x34ffffff),
+          width: 0.9,
+        ),
       ),
       child: Padding(padding: padding, child: child),
     );
+
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: corners,
         boxShadow: const [
           BoxShadow(
-            color: Color(0x4c03050b),
-            blurRadius: 26,
-            offset: Offset(0, 12),
+            color: Color(0x5802040a),
+            blurRadius: 24,
+            offset: Offset(0, 10),
           ),
         ],
       ),
@@ -65,11 +127,99 @@ class LiquidGlassContainer extends StatelessWidget {
         borderRadius: corners,
         child: effects
             ? BackdropFilter(
-                filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                filter: ui.ImageFilter.blur(
+                  sigmaX: blurSigma,
+                  sigmaY: blurSigma,
+                ),
                 child: surface,
               )
             : surface,
       ),
+    );
+  }
+}
+
+class LiquidGlassButton extends StatelessWidget {
+  const LiquidGlassButton({
+    super.key,
+    required this.onPressed,
+    required this.icon,
+    this.tooltip,
+    this.size = 44,
+    this.effects = true,
+    this.active = false,
+    this.tint = accentColor,
+    this.padding = EdgeInsets.zero,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget icon;
+  final String? tooltip;
+  final double size;
+  final bool effects;
+  final bool active;
+  final Color tint;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final light = Theme.of(context).brightness == Brightness.light;
+    final surfaceColors = light
+        ? [
+            Color.alphaBlend(
+              Theme.of(context).colorScheme.primary
+                  .withValues(alpha: active ? .19 : .06),
+              Theme.of(context).colorScheme.surface,
+            ),
+            Theme.of(context).colorScheme.surfaceContainerHigh,
+          ]
+        : active
+        ? [
+            Color.alphaBlend(
+              tint.withValues(alpha: .28),
+              const Color(0x88242e47),
+            ),
+            const Color(0x99161d2e),
+          ]
+        : const [Color(0x52ffffff), Color(0x28ffffff)]
+              .map(
+                (overlay) => Color.alphaBlend(overlay, const Color(0x660f1420)),
+              )
+              .toList(growable: false);
+
+    final button = LiquidGlassContainer(
+      radius: size / 2,
+      effects: effects,
+      blurSigma: 16,
+      tint: tint,
+      borderColor: active
+          ? tint.withValues(alpha: .55)
+          : const Color(0x3affffff),
+      surfaceColors: effects ? surfaceColors : null,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onPressed,
+          customBorder: const CircleBorder(),
+          child: SizedBox.square(
+            dimension: size,
+            child: Padding(
+              padding: padding,
+              child: Center(child: icon),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final wrapped = tooltip == null
+        ? button
+        : Tooltip(message: tooltip!, child: button);
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      label: tooltip,
+      child: wrapped,
     );
   }
 }
@@ -79,14 +229,18 @@ class AmbientArtworkBackground extends StatefulWidget {
     super.key,
     this.program,
     this.artworkPath,
+    this.artworkUrl,
     required this.effects,
     required this.reduceMotion,
+    this.immersive = false,
   });
 
   final ui.FragmentProgram? program;
   final String? artworkPath;
+  final String? artworkUrl;
   final bool effects;
   final bool reduceMotion;
+  final bool immersive;
 
   @override
   State<AmbientArtworkBackground> createState() =>
@@ -95,12 +249,22 @@ class AmbientArtworkBackground extends StatefulWidget {
 
 class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
     with SingleTickerProviderStateMixin {
+  static final Map<String, ArtworkPalette> _paletteCache = {};
+
   ui.FragmentShader? _shader;
-  Color _tint = accentColor;
+  ArtworkPalette _palette = (
+    primary: const Color(0xff8893a9),
+    secondary: _defaultSecondary,
+  );
+  ArtworkPalette _fromPalette = (
+    primary: const Color(0xff8893a9),
+    secondary: _defaultSecondary,
+  );
   late final AnimationController _motion = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 38),
   );
+  DateTime _transitionStart = DateTime.now();
 
   @override
   void initState() {
@@ -118,7 +282,10 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
       _shader = widget.program?.fragmentShader();
     }
     _updateMotion();
-    if (oldWidget.artworkPath != widget.artworkPath) _readArtwork();
+    if (oldWidget.artworkPath != widget.artworkPath ||
+        oldWidget.artworkUrl != widget.artworkUrl) {
+      _readArtwork();
+    }
   }
 
   void _updateMotion() {
@@ -129,29 +296,156 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
 
   Future<void> _readArtwork() async {
     final path = widget.artworkPath;
-    final tint = path == null ? accentColor : await _sampleCover(path);
-    if (mounted && path == widget.artworkPath && _tint != tint) {
-      setState(() => _tint = tint);
+    final url = widget.artworkUrl;
+    final cacheKey = path != null
+        ? 'file:$path'
+        : url != null
+        ? 'url:$url'
+        : null;
+
+    if (cacheKey == null) {
+      _applyPalette((
+        primary: const Color(0xff8893a9),
+        secondary: _defaultSecondary,
+      ));
+      return;
     }
+
+    final cached = _paletteCache[cacheKey];
+    if (cached != null) {
+      _applyPalette(cached);
+      return;
+    }
+
+    final palette = await _sampleArtwork(path: path, url: url);
+    if (_paletteCache.length >= 32) {
+      _paletteCache.remove(_paletteCache.keys.first);
+    }
+    _paletteCache[cacheKey] = palette;
+
+    if (mounted && path == widget.artworkPath && url == widget.artworkUrl) {
+      _applyPalette(palette);
+    }
+  }
+
+  void _applyPalette(ArtworkPalette next) {
+    if (_palette == next) return;
+    setState(() {
+      _fromPalette = _palette;
+      _palette = next;
+      _transitionStart = DateTime.now();
+    });
+  }
+
+  ArtworkPalette _currentPalette() {
+    if (widget.reduceMotion) return _palette;
+    final elapsed = DateTime.now().difference(_transitionStart).inMilliseconds;
+    final t = (elapsed / 420.0).clamp(0.0, 1.0);
+    if (t >= 1.0) return _palette;
+    return (
+      primary: Color.lerp(_fromPalette.primary, _palette.primary, t)!,
+      secondary: Color.lerp(_fromPalette.secondary, _palette.secondary, t)!,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final light = Theme.of(context).brightness == Brightness.light;
+    final path = widget.artworkPath;
+    final url = widget.artworkUrl;
+    if (widget.effects && (path != null || url != null)) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          _ambient(context),
+          ClipRect(
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(
+                sigmaX: 38,
+                sigmaY: 38,
+                tileMode: TileMode.clamp,
+              ),
+              child: path != null
+                  ? Image.file(
+                      File(path),
+                      fit: BoxFit.cover,
+                      cacheWidth: 320,
+                      errorBuilder: (_, _, _) => const SizedBox(),
+                    )
+                  : Image.network(
+                      url!,
+                      fit: BoxFit.cover,
+                      cacheWidth: 320,
+                      errorBuilder: (_, _, _) => const SizedBox(),
+                    ),
+            ),
+          ),
+          ColoredBox(
+            color: Theme.of(context).colorScheme.surface.withValues(
+              alpha: light
+                  ? .78
+                  : widget.immersive
+                  ? .53
+                  : .73,
+            ),
+          ),
+        ],
+      );
+    }
+    return _ambient(context);
+  }
+
+  Widget _ambient(BuildContext context) {
+    if (Theme.of(context).brightness == Brightness.light) {
+      return const DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xffeae6e0), Color(0xfffff7e5), Color(0xfff3ead5)],
+          ),
+        ),
+      );
+    }
     final shader = widget.effects ? _shader : null;
     if (shader != null) {
       return RepaintBoundary(
-        child: CustomPaint(painter: _AmbientPainter(shader, _tint, _motion)),
+        child: CustomPaint(
+          painter: _AmbientPainter(
+            shader: shader,
+            paletteSnapshot: _palette,
+            paletteProvider: _currentPalette,
+            motion: _motion,
+            immersive: widget.immersive,
+          ),
+        ),
       );
     }
+    final active = _palette;
     return DecoratedBox(
       decoration: BoxDecoration(
-        gradient: RadialGradient(
-          center: const Alignment(-.45, -.7),
-          radius: 1.15,
-          colors: [
-            Color.alphaBlend(_tint.withValues(alpha: .14), canvasColor),
-            canvasColor,
-          ],
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: widget.immersive
+              ? [
+                  Color.alphaBlend(
+                    active.primary.withValues(alpha: .42),
+                    const Color(0xff0b0e16),
+                  ),
+                  Color.alphaBlend(
+                    active.secondary.withValues(alpha: .28),
+                    const Color(0xff090c14),
+                  ),
+                  const Color(0xff06080e),
+                ]
+              : [
+                  Color.alphaBlend(
+                    active.primary.withValues(alpha: .12),
+                    canvasColor,
+                  ),
+                  canvasColor,
+                ],
         ),
       ),
     );
@@ -165,9 +459,46 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
   }
 }
 
-Future<Color> _sampleCover(String path) async {
+Future<ArtworkPalette> _sampleArtwork({String? path, String? url}) async {
   try {
-    final bytes = await File(path).readAsBytes();
+    Uint8List? bytes;
+    if (path != null) {
+      final file = File(path);
+      if (await file.exists()) {
+        bytes = await file.readAsBytes();
+      }
+    } else if (url != null) {
+      final uri = Uri.tryParse(url);
+      if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 4);
+        try {
+          final req = await client.getUrl(uri);
+          final res = await req.close().timeout(const Duration(seconds: 5));
+          if (res.statusCode == HttpStatus.ok) {
+            final chunks = <int>[];
+            await for (final chunk in res) {
+              chunks.addAll(chunk);
+              if (chunks.length > 2 * 1024 * 1024) break;
+            }
+            bytes = Uint8List.fromList(chunks);
+          }
+        } finally {
+          client.close();
+        }
+      }
+    }
+    if (bytes == null || bytes.isEmpty) {
+      return (primary: const Color(0xff8893a9), secondary: _defaultSecondary);
+    }
+    return await extractPaletteFromBytes(bytes);
+  } on Object {
+    return (primary: const Color(0xff8893a9), secondary: _defaultSecondary);
+  }
+}
+
+Future<ArtworkPalette> extractPaletteFromBytes(Uint8List bytes) async {
+  try {
     final codec = await ui.instantiateImageCodec(
       bytes,
       targetWidth: 24,
@@ -177,26 +508,76 @@ Future<Color> _sampleCover(String path) async {
       final image = (await codec.getNextFrame()).image;
       try {
         final rgba = await image.toByteData();
-        if (rgba == null) return accentColor;
-        double red = 0, green = 0, blue = 0, total = 0;
-        for (var i = 0; i < rgba.lengthInBytes; i += 4) {
+        if (rgba == null) {
+          return (
+            primary: const Color(0xff8893a9),
+            secondary: _defaultSecondary,
+          );
+        }
+        double rTop = 0, gTop = 0, bTop = 0, wTop = 0;
+        double rBot = 0, gBot = 0, bBot = 0, wBot = 0;
+        final pixelCount = rgba.lengthInBytes ~/ 4;
+        final split = pixelCount ~/ 2;
+        for (var p = 0; p < pixelCount; p++) {
+          final i = p * 4;
           final r = rgba.getUint8(i);
           final g = rgba.getUint8(i + 1);
           final b = rgba.getUint8(i + 2);
+          final a = rgba.getUint8(i + 3);
           final chroma =
               math.max(r, math.max(g, b)) - math.min(r, math.min(g, b));
-          final weight = (chroma / 255) * rgba.getUint8(i + 3);
-          red += r * weight;
-          green += g * weight;
-          blue += b * weight;
-          total += weight;
+          final weight = ((chroma + 24) / 279) * a;
+          if (p < split) {
+            rTop += r * weight;
+            gTop += g * weight;
+            bTop += b * weight;
+            wTop += weight;
+          } else {
+            rBot += r * weight;
+            gBot += g * weight;
+            bBot += b * weight;
+            wBot += weight;
+          }
         }
-        if (total < 1) return accentColor;
-        return Color.fromARGB(
-          255,
-          (red / total).round(),
-          (green / total).round(),
-          (blue / total).round(),
+        if (wTop + wBot < 1) {
+          return (
+            primary: const Color(0xff8893a9),
+            secondary: _defaultSecondary,
+          );
+        }
+        final primaryRaw = wTop >= 1
+            ? Color.fromARGB(
+                255,
+                (rTop / wTop).round(),
+                (gTop / wTop).round(),
+                (bTop / wTop).round(),
+              )
+            : Color.fromARGB(
+                255,
+                (rBot / wBot).round(),
+                (gBot / wBot).round(),
+                (bBot / wBot).round(),
+              );
+        final secondaryRaw = wBot >= 1
+            ? Color.fromARGB(
+                255,
+                (rBot / wBot).round(),
+                (gBot / wBot).round(),
+                (bBot / wBot).round(),
+              )
+            : primaryRaw;
+
+        return (
+          primary: _normalizeMoodColor(
+            primaryRaw,
+            minLight: 0.24,
+            maxLight: 0.50,
+          ),
+          secondary: _normalizeMoodColor(
+            secondaryRaw,
+            minLight: 0.14,
+            maxLight: 0.34,
+          ),
         );
       } finally {
         image.dispose();
@@ -204,37 +585,71 @@ Future<Color> _sampleCover(String path) async {
     } finally {
       codec.dispose();
     }
-  } on Exception {
-    return accentColor;
+  } on Object {
+    return (primary: const Color(0xff8893a9), secondary: _defaultSecondary);
   }
 }
 
+Color _normalizeMoodColor(
+  Color color, {
+  required double minLight,
+  required double maxLight,
+}) {
+  final hsl = HSLColor.fromColor(color);
+  final sat = hsl.saturation < 0.18
+      ? hsl.saturation
+      : hsl.saturation.clamp(0.35, 0.85);
+  final light = hsl.lightness.clamp(minLight, maxLight);
+  return hsl.withSaturation(sat).withLightness(light).toColor();
+}
+
 class _AmbientPainter extends CustomPainter {
-  _AmbientPainter(this.shader, this.tint, this.motion) : super(repaint: motion);
+  _AmbientPainter({
+    required this.shader,
+    required this.paletteSnapshot,
+    required this.paletteProvider,
+    required this.motion,
+    required this.immersive,
+  }) : super(repaint: motion);
 
   final ui.FragmentShader shader;
-  final Color tint;
+  final ArtworkPalette paletteSnapshot;
+  final ArtworkPalette Function() paletteProvider;
   final Animation<double> motion;
+  final bool immersive;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
+    final palette = paletteProvider();
     shader
       ..setFloat(0, size.width)
       ..setFloat(1, size.height)
-      ..setFloat(2, tint.r)
-      ..setFloat(3, tint.g)
-      ..setFloat(4, tint.b)
-      ..setFloat(5, motion.value * math.pi * 2);
+      ..setFloat(2, palette.primary.r)
+      ..setFloat(3, palette.primary.g)
+      ..setFloat(4, palette.primary.b)
+      ..setFloat(5, motion.value * math.pi * 2)
+      ..setFloat(6, palette.secondary.r)
+      ..setFloat(7, palette.secondary.g)
+      ..setFloat(8, palette.secondary.b)
+      ..setFloat(9, immersive ? 1.0 : 0.0);
     canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
   }
 
   @override
   bool shouldRepaint(covariant _AmbientPainter oldDelegate) =>
-      oldDelegate.tint != tint ||
       oldDelegate.shader != shader ||
-      oldDelegate.motion != motion;
+      oldDelegate.paletteSnapshot != paletteSnapshot ||
+      oldDelegate.motion != motion ||
+      oldDelegate.immersive != immersive;
 }
+
+/// The REVOLVIX brand mark: the neon-green ribbon “R” whose counter forms a
+/// play triangle. The bundled asset is the reference logo with its black
+/// tile/background cut away, so the glyph reads cleanly on any surface
+/// (dark splash, light theme, artwork placeholders). The glow is baked
+/// into the asset; launcher icons keep the full black tile.
+const revolvixMarkAsset = 'assets/branding/revolvix_mark.png';
 
 class RevolvixMark extends StatelessWidget {
   const RevolvixMark({super.key, this.size = 40});
@@ -242,48 +657,56 @@ class RevolvixMark extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(size: Size.square(size), painter: const _MarkPainter());
+  Widget build(BuildContext context) {
+    // A fallback glyph is drawn only if the asset fails to load, so the
+    // splash screen never depends on asset decoding succeeding.
+    return ConstrainedBox(
+      constraints: BoxConstraints.tightFor(width: size, height: size),
+      child: Image.asset(
+        revolvixMarkAsset,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        excludeFromSemantics: true,
+        errorBuilder: (context, error, stackTrace) => CustomPaint(
+          size: Size.square(size),
+          painter: _MarkFallbackPainter(),
+        ),
+      ),
+    );
+  }
 }
 
-class _MarkPainter extends CustomPainter {
-  const _MarkPainter();
-
+/// Minimal “R” stroke used only when [revolvixMarkAsset] cannot be decoded.
+class _MarkFallbackPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final width = size.shortestSide;
-    canvas.save();
-    canvas.scale(width / 100);
-    const colors = [accentColor, Color(0xffc2b8ff), cyanColor];
-    for (var i = 0; i < colors.length; i++) {
-      final radius = 42.0 - i * 11;
-      final start = (-.29 + i * .69) * math.pi;
-      final sweep = (1.46 - i * .08) * math.pi;
-      const center = Offset(50, 50);
-      canvas.drawArc(
-        Rect.fromCircle(center: center, radius: radius),
-        start,
-        sweep,
-        false,
-        Paint()
-          ..color = colors[i]
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 4.8
-          ..strokeCap = StrokeCap.round,
-      );
-      final dotAngle = start + sweep + .42;
-      canvas.drawCircle(
-        center + Offset(math.cos(dotAngle), math.sin(dotAngle)) * radius,
-        2.8,
-        Paint()..color = colors[i],
-      );
-    }
-    canvas.drawCircle(const Offset(50, 50), 4, Paint()..color = textColor);
-    canvas.restore();
+    final s = size.shortestSide / 100;
+    final paint = Paint()
+      ..color = accentColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 9
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final stem = Path()
+      ..moveTo(32 * s, 20 * s)
+      ..lineTo(32 * s, 82 * s);
+    canvas.drawPath(stem, paint);
+    final bowl = Path()
+      ..moveTo(32 * s, 20 * s)
+      ..lineTo(58 * s, 20 * s)
+      ..cubicTo(80 * s, 20 * s, 84 * s, 34 * s, 74 * s, 46 * s)
+      ..cubicTo(68 * s, 53 * s, 58 * s, 55 * s, 48 * s, 55 * s)
+      ..lineTo(32 * s, 55 * s);
+    canvas.drawPath(bowl, paint);
+    final leg = Path()
+      ..moveTo(50 * s, 55 * s)
+      ..lineTo(78 * s, 82 * s);
+    canvas.drawPath(leg, paint);
   }
 
   @override
-  bool shouldRepaint(covariant _MarkPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _MarkFallbackPainter oldDelegate) => false;
 }
 
 class TrackArtwork extends StatelessWidget {
@@ -307,7 +730,7 @@ class TrackArtwork extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xff292448), Color(0xff132235)],
+          colors: [Color(0xff343640), Color(0xff20212a)],
         ),
       ),
       child: Center(child: RevolvixMark(size: size * .55)),

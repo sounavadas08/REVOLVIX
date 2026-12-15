@@ -7,6 +7,7 @@ import '../online/library_sync.dart';
 import 'audius_provider.dart';
 import 'internet_archive_provider.dart';
 import 'itunes_preview_provider.dart';
+import 'jiosaavn_metadata_provider.dart';
 import 'musicbrainz_provider.dart';
 import 'opensubsonic_provider.dart';
 import 'provider_contracts.dart';
@@ -43,6 +44,10 @@ class OnlineSearchController extends ChangeNotifier {
        _openSubsonicBuilder =
            openSubsonicBuilder ?? ((config) => OpenSubsonicProvider(config));
 
+  final JioSaavnMetadataProvider? _jiosaavn =
+      const bool.fromEnvironment('ENABLE_JIOSAAVN_METADATA')
+      ? JioSaavnMetadataProvider()
+      : null;
   final AudiusProvider _audius;
   final InternetArchiveProvider _internetArchive;
   final ItunesPreviewProvider _itunes;
@@ -206,6 +211,8 @@ class OnlineSearchController extends ChangeNotifier {
     }
     final generation = ++_generation;
     _lastOnlineQuery = trimmed;
+    _onlineItems = const [];
+    _attribution = null;
     _searching = true;
     _onlineError = null;
     _correctedQuery = null;
@@ -216,6 +223,7 @@ class OnlineSearchController extends ChangeNotifier {
           _openSubsonic != null)
         _openSubsonic!,
       if (scope == SearchScope.all || scope == SearchScope.catalog) ...[
+        ?_jiosaavn,
         _youtube,
         _audius,
         _internetArchive,
@@ -238,23 +246,32 @@ class OnlineSearchController extends ChangeNotifier {
     final attributions = <String>{};
 
     Future<void> runBatch(String term) async {
-      final results = await Future.wait(
-        providers.map((provider) => provider.search(term)),
+      await Future.wait(
+        providers.map((provider) async {
+          SearchResults result;
+          try {
+            result = await provider
+                .search(term)
+                .timeout(const Duration(seconds: 8));
+          } on Exception {
+            return;
+          }
+          if (_disposed || generation != _generation) return;
+          merged.addAll(result.items);
+          if (result.error != null) errors.add(result.error!);
+          if (result.attribution != null && result.items.isNotEmpty) {
+            attributions.add(result.attribution!);
+          }
+          _onlineItems = _rankAndDedupe(trimmed, effectiveQuery, merged);
+          notifyListeners();
+        }),
       );
-      if (_disposed || generation != _generation) return;
-      for (final result in results) {
-        merged.addAll(result.items);
-        if (result.error != null) errors.add(result.error!);
-        if (result.attribution != null && result.items.isNotEmpty) {
-          attributions.add(result.attribution!);
-        }
-      }
     }
 
     await runBatch(trimmed);
     if (_disposed || generation != _generation) return;
 
-    var topScore = _topTextScore(trimmed, merged);
+    final topScore = _topTextScore(trimmed, merged);
     if ((merged.isEmpty || topScore < 0.62) &&
         (scope == SearchScope.all || scope == SearchScope.catalog)) {
       final suggestion = await _suggestCorrection(trimmed, generation);
@@ -349,14 +366,46 @@ class OnlineSearchController extends ChangeNotifier {
         deduped[item.key] = (item: item, score: score);
       }
     }
-    final sorted = deduped.values.toList()
-      ..sort((a, b) => b.score.compareTo(a.score));
+    // Keep a catalog's order when its candidates have the same relevance.
+    final sorted = deduped.values.indexed.toList()
+      ..sort((a, b) {
+        final scoreOrder = b.$2.score.compareTo(a.$2.score);
+        return scoreOrder == 0 ? a.$1.compareTo(b.$1) : scoreOrder;
+      });
     if (sorted.isEmpty) return const [];
-    final hasStrongMatch = sorted.first.score >= 0.62;
+    final hasStrongMatch = sorted.first.$2.score >= 0.62;
     return sorted
-        .where((entry) => !hasStrongMatch || entry.score >= 0.30)
-        .map((entry) => entry.item)
+        .where((entry) => !hasStrongMatch || entry.$2.score >= 0.30)
+        .map((entry) => entry.$2.item)
         .toList(growable: false);
+  }
+
+  Future<CatalogItem?> findHistoryItem(
+    String key,
+    String title,
+    String artist,
+  ) async {
+    if (key.startsWith('youtube:')) {
+      return CatalogItem(
+        source: ProviderSource.youtube,
+        externalId: key.substring(8),
+        title: title,
+        artist: artist,
+        streamable: true,
+      );
+    }
+    final providers = <MetadataSearchProvider>[
+      ?_openSubsonic,
+      _audius,
+      _internetArchive,
+      _itunes,
+    ];
+    for (final provider in providers) {
+      if (!key.startsWith('${provider.source.name}:')) continue;
+      final result = await provider.search('$title $artist'.trim());
+      return result.items.where((item) => item.historyKey == key).firstOrNull;
+    }
+    return null;
   }
 
   Future<ResolvedPlayback> resolveItem(
@@ -369,9 +418,11 @@ class OnlineSearchController extends ChangeNotifier {
             match.confidence == MatchConfidence.high) {
       return ResolvedPlayback(localTrack: local);
     }
+    if (item.source == ProviderSource.jiosaavn) return _resolveProvider(item);
     if (!item.streamable && item.artist.trim().isNotEmpty) {
       final sources = <MetadataSearchProvider>[
         ?_openSubsonic,
+        if (_jiosaavn?.enablePlayback == true) _jiosaavn!,
         _youtube,
         _audius,
         _internetArchive,
@@ -382,7 +433,8 @@ class OnlineSearchController extends ChangeNotifier {
       if (!_disposed) {
         for (final batch in batches) {
           for (final candidate in batch.items) {
-            if (!candidate.streamable || !sameCatalogRecording(item, candidate)) {
+            if (!candidate.streamable ||
+                !sameCatalogRecording(item, candidate)) {
               continue;
             }
             final resolved = await _resolveProvider(candidate);
@@ -391,7 +443,22 @@ class OnlineSearchController extends ChangeNotifier {
         }
       }
     }
-    return _resolveProvider(item);
+    final result = await _resolveProvider(item);
+    if (!result.accessDenied ||
+        item.source != ProviderSource.youtube ||
+        _disposed) {
+      return result;
+    }
+    for (final candidate in _onlineItems) {
+      if (candidate.source != ProviderSource.youtube &&
+          candidate.source != ProviderSource.itunes &&
+          candidate.streamable &&
+          sameCatalogRecording(item, candidate)) {
+        final alternate = await _resolveProvider(candidate);
+        if (alternate.isPlayable) return alternate;
+      }
+    }
+    return result;
   }
 
   Future<ResolvedPlayback> _resolveProvider(CatalogItem item) {
@@ -402,6 +469,8 @@ class OnlineSearchController extends ChangeNotifier {
       ProviderSource.internetArchive => _internetArchive.resolvePlayback(item),
       ProviderSource.itunes => _itunes.resolvePlayback(item),
       ProviderSource.youtube => _youtube.resolvePlayback(item),
+      ProviderSource.jiosaavn when _jiosaavn != null =>
+        _jiosaavn.resolvePlayback(item),
       _ => Future.value(
         const ResolvedPlayback(
           unavailableReason: 'Import this recording or find it on a connected music server to play it.',

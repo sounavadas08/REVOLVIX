@@ -143,6 +143,51 @@ class SyncCache {
     );
   }
 
+  List<CloudResume> history(String owner) {
+    final rows = _db.select(
+      '''
+      SELECT revision, data FROM cloud_state
+      WHERE owner = ? AND (entity LIKE 'history:%' OR entity = 'resume')
+      ORDER BY revision DESC
+    ''',
+      [owner],
+    );
+    final pending = _db.select(
+      "SELECT sequence, data FROM cloud_outbox WHERE owner = ? AND kind = 'resume' ORDER BY sequence DESC",
+      [owner],
+    );
+    final entries = <String, CloudResume>{};
+    for (final row in [...pending, ...rows]) {
+      final data = _decoded(row['data'] as String);
+      final track = TrackMetadata.fromJson(data);
+      entries.putIfAbsent(
+        track.key,
+        () => (
+          track: track,
+          position: Duration(milliseconds: data['position_ms'] as int),
+          deviceId: data['device_id'] as String? ?? deviceFor(owner),
+          revision: row.keys.contains('revision')
+              ? row['revision'] as int
+              : -(row['sequence'] as int),
+          updatedAt: DateTime.tryParse(data['updated_at'] as String? ?? ''),
+        ),
+      );
+    }
+    return entries.values.toList();
+  }
+
+  String? savedQueue(String owner) =>
+      _db.select(
+            "SELECT data FROM cloud_state WHERE owner = ? AND entity = 'playback_queue'",
+            [owner],
+          ).firstOrNull?['data']
+          as String?;
+
+  void saveQueue(String owner, String queue) => _db.execute(
+    "INSERT OR REPLACE INTO cloud_state(owner, entity, revision, data) VALUES (?, 'playback_queue', 0, ?)",
+    [owner, queue],
+  );
+
   int pendingCount(String owner) =>
       _db.select('SELECT count(*) AS total FROM cloud_outbox WHERE owner = ?', [
             owner,
@@ -152,14 +197,24 @@ class SyncCache {
   void queue(String owner, SyncKind kind, Map<String, Object?> data) {
     final entity = syncEntity(kind, data);
     _transaction(() {
+      // An offline listen still belongs in this profile if a newer device wins the resume conflict.
+      if (kind == SyncKind.resume) {
+        _apply(owner, 'history:${data['track_key']}', 0, {
+          ...data,
+          'device_id': deviceFor(owner),
+        });
+      }
       final rows = _db.select(
         '''
-        SELECT sequence FROM cloud_outbox WHERE owner = ? AND entity = ? AND attempted = 0
+        SELECT sequence, data FROM cloud_outbox WHERE owner = ? AND entity = ? AND attempted = 0
         ORDER BY sequence DESC LIMIT 1
         ''',
         [owner, entity],
       );
-      if (rows.isNotEmpty) {
+      if (rows.isNotEmpty &&
+          (kind != SyncKind.resume ||
+              _decoded(rows.single['data'] as String)['track_key'] ==
+                  data['track_key'])) {
         _db.execute('UPDATE cloud_outbox SET data = ? WHERE sequence = ?', [
           jsonEncode(data),
           rows.single['sequence'],
@@ -262,6 +317,9 @@ class SyncCache {
       ''',
       [owner, entity, revision, jsonEncode(data)],
     );
+    if (entity == 'resume') {
+      _apply(owner, 'history:${data['track_key']}', revision, data);
+    }
   }
 
   T _transaction<T>(T Function() action) {
@@ -278,6 +336,71 @@ class SyncCache {
 
   Map<String, Object?> _decoded(String text) =>
       Map<String, Object?>.from(jsonDecode(text) as Map);
+
+  Future<String?> exportData(String owner) async {
+    final liked = favorites(owner);
+    final last = resume(owner);
+    final stateRows = _db.select(
+      "SELECT entity, revision, data FROM cloud_state WHERE owner = ? AND entity <> 'playback_queue'",
+      [owner],
+    );
+    final outboxRows = _db.select(
+      'SELECT sequence, kind, entity, base_revision, data FROM cloud_outbox WHERE owner = ?',
+      [owner],
+    );
+    final account = _db.select(
+      'SELECT device_id, cursor FROM cloud_accounts WHERE owner = ?',
+      [owner],
+    );
+
+    final data = {
+      'owner': owner,
+      'queue': jsonDecode(savedQueue(owner) ?? '[]'),
+      'favorites': liked.map((f) => f.toJson()).toList(),
+      'resume': last == null
+          ? null
+          : {
+              ...last.track.toJson(),
+              'position_ms': last.position.inMilliseconds,
+            },
+      'state': stateRows
+          .map(
+            (r) => {
+              'entity': r['entity'],
+              'revision': r['revision'],
+              'data': _decoded(r['data'] as String),
+            },
+          )
+          .toList(),
+      'outbox': outboxRows
+          .map(
+            (r) => {
+              'sequence': r['sequence'],
+              'kind': r['kind'],
+              'entity': r['entity'],
+              'base_revision': r['base_revision'],
+              'data': _decoded(r['data'] as String),
+            },
+          )
+          .toList(),
+      'account': account.isNotEmpty
+          ? {
+              'device_id': account.single['device_id'],
+              'cursor': account.single['cursor'],
+            }
+          : null,
+    };
+    return jsonEncode(data);
+  }
+
+  Future<void> deleteData(String owner) async {
+    _transaction(() {
+      _db.execute('DELETE FROM cloud_outbox WHERE owner = ?', [owner]);
+      _db.execute('DELETE FROM cloud_relinks WHERE owner = ?', [owner]);
+      _db.execute('DELETE FROM cloud_state WHERE owner = ?', [owner]);
+      _db.execute('DELETE FROM cloud_accounts WHERE owner = ?', [owner]);
+    });
+  }
 
   void close() => _db.close();
 }

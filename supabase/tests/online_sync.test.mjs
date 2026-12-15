@@ -29,6 +29,7 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
   `);
   await db.exec(await readFile(baseline, 'utf8'));
   await db.exec(await readFile(online, 'utf8'));
+  await db.exec(await readFile(new URL('../migrations/202612150001_listening_history.sql', import.meta.url), 'utf8'));
 
   const owner = randomUUID();
   const otherOwner = randomUUID();
@@ -190,6 +191,18 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
     assert.deepEqual(await pull(windows, resumeRevision), { cursor: resumeRevision, has_more: false, changes: [] });
   });
 
+  await suite.test('a new login retrieves history in order with the latest position per track', async () => {
+    const { liked, ...track } = first;
+    const remote = { ...track, track_key: 'youtube:fixture123', position_ms: 12345 };
+    const added = await apply(phone, 'resume', resumeRevision, remote);
+    const again = await apply(windows, 'resume', added.revision, { ...track, position_ms: 23456 });
+    resumeRevision = again.revision;
+    const rows = (await pull(phone)).changes.filter(change => change.kind === 'resume');
+    assert.deepEqual(rows.map(row => [row.data.track_key, row.data.position_ms]),
+      [[remote.track_key, 12345], [track.track_key, 23456]]);
+    assert.equal((await pull(stranger)).changes.some(row => row.kind === 'resume'), false);
+  });
+
   await suite.test('revocation clears active leases and disables the bound session', async () => {
     await db.query(`
       insert into public.revolvix_playback_states
@@ -210,14 +223,14 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
     await assert.rejects(register(phone, randomUUID()), { code: '42501' });
     await assert.rejects(register(replacement, phone.device), { code: '42501' });
     await register(replacement);
-    assert.equal((await pull(replacement)).changes.length, 3);
+    assert.equal((await pull(replacement)).changes.length, 4);
     await db.query('delete from auth.sessions where id = $1', [replacement.session]);
     await assert.rejects(pull(replacement), { code: '28000' });
   });
 
   await suite.test('account deletion clears the private projection and device bindings', async () => {
-    await db.query('delete from auth.users where id = $1', [owner]);
-    for (const table of ['sync_changes', 'sync_device_sessions', 'mutation_receipts']) {
+    await as(windows, () => db.exec('select public.revolvix_delete_my_account()'));
+    for (const table of ['sync_changes', 'sync_device_sessions', 'mutation_receipts', 'listening_history']) {
       const deleted = await db.query(`select 1 from revolvix_private.${table} where owner_id = $1`, [owner]);
       assert.equal(deleted.rows.length, 0);
     }

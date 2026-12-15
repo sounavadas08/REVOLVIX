@@ -7,15 +7,17 @@ import 'package:just_audio_background/just_audio_background.dart';
 
 import '../library/local_library.dart';
 import '../providers/provider_contracts.dart';
+import '../online/sync_models.dart';
 
 class PlaybackController extends ChangeNotifier {
   PlaybackController(this.library, {AudioPlayer? player})
     : player = player ?? AudioPlayer() {
     _subscriptions = [
       this.player.playerStateStream.listen((state) {
+        if (state.playing && !_busy) _restoring = false;
         if (state.processingState == ProcessingState.completed ||
             !state.playing) {
-          _writePosition();
+          if (!_busy) _writePosition();
         }
         notifyListeners();
       }),
@@ -35,10 +37,54 @@ class PlaybackController extends ChangeNotifier {
 
   final LocalLibrary library;
   final AudioPlayer player;
-  final _paused = StreamController<ResumePoint>.broadcast();
-  Stream<ResumePoint> get paused => _paused.stream;
+  void Function(TrackMetadata, Duration)? onCheckpoint;
+  (String, int)? _lastCheckpoint;
+  bool _switchingProfile = false;
+  bool _restoring = false;
+  Completer<void>? _commandDone;
+  Future<void> _reset = Future.value();
+
+  Future<void> resetProfile() {
+    _switchingProfile = true;
+    onCheckpoint = null;
+    _reset = _reset.then((_) async {
+      await _commandDone?.future;
+      if (_disposed) return;
+      try {
+        if (hasTrack) {
+          await player.stop();
+          await player.clearAudioSources();
+        }
+      } on Exception {
+        _fail();
+      } finally {
+        _queue = [];
+        _remoteCurrent = null;
+        _lastCheckpoint = null;
+        _sleepTimer?.cancel();
+        _sleepTick?.cancel();
+        _sleepDeadline = null;
+        _switchingProfile = false;
+        if (!_disposed) notifyListeners();
+      }
+    });
+    return _reset;
+  }
+
+  void checkpoint() => _writePosition();
+
+  Future<void> pauseForSignOut() async {
+    await _commandDone?.future;
+    if (_disposed || !hasTrack) return;
+    if (playing) await player.pause();
+    checkpoint();
+  }
+
   late final List<StreamSubscription<Object?>> _subscriptions;
   late final Timer _checkpoint;
+  Timer? _sleepTimer;
+  Timer? _sleepTick;
+  DateTime? _sleepDeadline;
   List<LocalTrack> _queue = [];
   CatalogItem? _remoteCurrent;
   bool _busy = false;
@@ -61,7 +107,24 @@ class PlaybackController extends ChangeNotifier {
   String? get activeArtist => current?.artist ?? _remoteCurrent?.artist;
   String get activeSubtitle => current?.detail ?? _remoteCurrent?.detail ?? '';
   String? get activeCoverPath => current?.coverPath;
-  String? get activeCoverUrl => current == null ? _remoteCurrent?.artworkUrl : null;
+  String? get activeCoverUrl =>
+      current == null ? _remoteCurrent?.artworkUrl : null;
+  String get activeFormatLabel {
+    if (current case final track?) return track.formatLabel;
+    if (_remoteCurrent case final remote?) {
+      return remote.qualityLabel ?? remote.source.label;
+    }
+    return 'Standard';
+  }
+
+  bool get hasPrevious => player.hasPrevious;
+  bool get hasNext => player.hasNext;
+  Duration? get sleepRemaining {
+    final deadline = _sleepDeadline;
+    if (deadline == null) return null;
+    final left = deadline.difference(DateTime.now());
+    return left.isNegative ? Duration.zero : left;
+  }
 
   bool get busy => _busy;
   bool get playing =>
@@ -69,10 +132,38 @@ class PlaybackController extends ChangeNotifier {
   Duration? get duration =>
       player.duration ?? current?.duration ?? _remoteCurrent?.duration;
 
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    _sleepTick?.cancel();
+    _sleepTimer = null;
+    _sleepTick = null;
+    if (duration == null || duration <= Duration.zero) {
+      _sleepDeadline = null;
+      notifyListeners();
+      return;
+    }
+    _sleepDeadline = DateTime.now().add(duration);
+    _sleepTimer = Timer(duration, () async {
+      _sleepDeadline = null;
+      _sleepTick?.cancel();
+      _sleepTick = null;
+      if (!_disposed && playing) {
+        await player.pause();
+        _writePosition();
+      }
+      if (!_disposed) notifyListeners();
+    });
+    _sleepTick = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!_disposed) notifyListeners();
+    });
+    notifyListeners();
+  }
+
   Future<void> playTracks(
     List<LocalTrack> tracks,
     int start, {
     Duration position = Duration.zero,
+    bool autoplay = true,
   }) async {
     if (_busy || start < 0 || start >= tracks.length) return;
     await _command(() async {
@@ -82,6 +173,7 @@ class PlaybackController extends ChangeNotifier {
         return;
       }
       await player.pause();
+      _restoring = !autoplay;
       _remoteCurrent = null;
       _queue = List.of(tracks);
       await player.setAudioSources(
@@ -89,17 +181,52 @@ class PlaybackController extends ChangeNotifier {
         initialIndex: start,
         initialPosition: position,
       );
-      _writePosition();
-      _play();
+      if (autoplay) {
+        _writePosition();
+        _play();
+      }
+    });
+  }
+
+  Future<void> playNext(LocalTrack track) async {
+    if (_queue.isEmpty) {
+      await playTracks([track], 0);
+      return;
+    }
+    await _command(() async {
+      if (!await File(track.path).exists()) {
+        error = 'This file is missing. Import it again to restore playback.';
+        return;
+      }
+      final insertAt = ((index ?? -1) + 1).clamp(0, _queue.length);
+      _queue.insert(insertAt, track);
+      await player.insertAudioSource(insertAt, _source(track));
+    });
+  }
+
+  Future<void> addToQueue(LocalTrack track) async {
+    if (_queue.isEmpty) {
+      await playTracks([track], 0);
+      return;
+    }
+    await _command(() async {
+      if (!await File(track.path).exists()) {
+        error = 'This file is missing. Import it again to restore playback.';
+        return;
+      }
+      _queue.add(track);
+      await player.addAudioSource(_source(track));
     });
   }
 
   Future<void> playCatalogItem(
     CatalogItem item,
-    ResolvedPlayback resolved,
-  ) async {
+    ResolvedPlayback resolved, {
+    Duration position = Duration.zero,
+    bool autoplay = true,
+  }) async {
     if (resolved.localTrack case final local?) {
-      await playTracks([local], 0);
+      await playTracks([local], 0, position: position, autoplay: autoplay);
       return;
     }
     final uri = resolved.uri;
@@ -114,6 +241,7 @@ class PlaybackController extends ChangeNotifier {
       _writePosition();
       await player.pause();
       _queue = [];
+      _restoring = !autoplay;
       _remoteCurrent = item;
       await player.setAudioSource(
         AudioSource.uri(
@@ -130,8 +258,12 @@ class PlaybackController extends ChangeNotifier {
                 : Uri.tryParse(item.artworkUrl!),
           ),
         ),
+        initialPosition: position,
       );
-      _play();
+      if (autoplay) {
+        _writePosition();
+        _play();
+      }
     });
   }
 
@@ -152,13 +284,9 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> toggle() => _command(() async {
     if (!hasTrack) return;
-    final track = current;
     if (playing) {
       await player.pause();
       _writePosition();
-      if (track != null && !_disposed) {
-        _paused.add((track: track, position: player.position));
-      }
     } else {
       if (player.processingState == ProcessingState.completed) {
         await player.seek(Duration.zero);
@@ -175,6 +303,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> seek(Duration position) => _command(() async {
     if (!hasTrack) return;
+    _restoring = false;
     await player.seek(position);
     _writePosition();
   });
@@ -218,7 +347,8 @@ class PlaybackController extends ChangeNotifier {
   Future<void> volume(double value) => _command(() => player.setVolume(value));
 
   Future<void> _command(Future<void> Function() action) async {
-    if (_busy || _disposed) return;
+    if (_busy || _disposed || _switchingProfile) return;
+    _commandDone = Completer<void>();
     _busy = true;
     error = null;
     notifyListeners();
@@ -228,11 +358,16 @@ class PlaybackController extends ChangeNotifier {
       _fail();
     } finally {
       _busy = false;
+      _commandDone?.complete();
+      _commandDone = null;
       if (!_disposed) notifyListeners();
     }
   }
 
-  void _play() => unawaited(player.play().catchError((Object _) => _fail()));
+  void _play() {
+    _restoring = false;
+    unawaited(player.play().catchError((Object _) => _fail()));
+  }
 
   void _fail() {
     if (_disposed) return;
@@ -241,10 +376,43 @@ class PlaybackController extends ChangeNotifier {
   }
 
   void _writePosition() {
+    if (_disposed || _switchingProfile || _restoring) return;
     final track = current;
-    if (track == null || _disposed) return;
-    final complete = player.processingState == ProcessingState.completed;
-    library.savePosition(track.id, complete ? Duration.zero : player.position);
+    final remote = _remoteCurrent;
+    final position = player.processingState == ProcessingState.completed
+        ? Duration.zero
+        : player.position;
+    final save = onCheckpoint;
+    if (save == null) {
+      if (track != null) library.savePosition(track.id, position);
+      return;
+    }
+    // The deployed resume RPC does not accept this preview provider's IDs.
+    if (track == null &&
+        (remote == null || remote.source == ProviderSource.jiosaavn)) {
+      return;
+    }
+    final id = track?.id ?? remote!.historyKey;
+    final marker = (id, position.inMilliseconds);
+    if (marker == _lastCheckpoint) return;
+    _lastCheckpoint = marker;
+    if (track == null &&
+        remote != null &&
+        !RegExp(r'^[A-Za-z0-9_.-]{1,256}$').hasMatch(remote.externalId)) {
+      return;
+    }
+    final meta = track != null
+        ? TrackMetadata.fromLocal(track)
+        : TrackMetadata(
+            key: id,
+            title: remote!.title.trim().isEmpty
+                ? 'Untitled track'
+                : String.fromCharCodes(remote.title.runes.take(512)),
+            artist: String.fromCharCodes(remote.artist.runes.take(512)),
+            album: String.fromCharCodes(remote.album.runes.take(512)),
+            durationMs: duration?.inMilliseconds,
+          );
+    save(meta, position);
   }
 
   @override
@@ -252,11 +420,13 @@ class PlaybackController extends ChangeNotifier {
     _writePosition();
     _disposed = true;
     _checkpoint.cancel();
+    _sleepTimer?.cancel();
+    _sleepTick?.cancel();
     for (final stream in _subscriptions) {
       unawaited(stream.cancel());
     }
     unawaited(player.dispose());
-    unawaited(_paused.close());
+
     super.dispose();
   }
 }

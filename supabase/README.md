@@ -4,7 +4,9 @@ The [baseline migration](migrations/202612130001_library_schema.sql) assumes a S
 
 The [online sync migration](migrations/202612130002_online_sync.sql) adds device registration, favorite and resume mutations, paged incremental reads, and device unlinking. It binds devices to a Supabase session, assigns revisions and server timestamps in owner-scoped transactions, and records idempotent mutation receipts. Unlinking blocks the device's library sync and clears any associated playback lease. Supabase account-wide session revocation is a separate operation.
 
-Apply both migrations in order and configure the email code templates before building with a hosted project. See the [online setup guide](../docs/online-setup.md).
+The [listening history migration](migrations/202612150001_listening_history.sql) preserves per-track listening history across track switches, extends resume checkpoints to supported catalog track keys, and adds `public.revolvix_delete_my_account()` for self-service account deletion.
+
+Apply the migrations in filename order and configure the email code templates before building with a hosted project. See the [online setup guide](../docs/online-setup.md).
 
 ## Verification
 

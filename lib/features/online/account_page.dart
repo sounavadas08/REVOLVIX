@@ -1,3 +1,5 @@
+import '../../design_system/liquid_glass.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'cloud_account.dart';
@@ -55,7 +57,7 @@ class _AccountPageState extends State<AccountPage> {
     };
     if (!mounted || !done) return;
     if (account.user != null) {
-      _changeMode(_AccountMode.signIn);
+      Navigator.of(context).pop(true);
     } else if (mode == _AccountMode.create) {
       _changeMode(_AccountMode.confirm);
     } else if (mode == _AccountMode.requestReset) {
@@ -74,28 +76,31 @@ class _AccountPageState extends State<AccountPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('REVOLVIX account')),
-    body: SafeArea(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: ListenableBuilder(
-            listenable: Listenable.merge([account, account.sync]),
-            builder: (context, _) => ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                if (account.awaitingPasswordReset)
-                  _completeReset(context)
-                else if (account.user case final user?)
-                  _signedIn(context, user.email)
-                else
-                  _signedOut(context),
-                if (account.message case final message?)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Semantics(liveRegion: true, child: Text(message)),
-                  ),
-              ],
+    body: LiquidGlassContainer(
+      radius: 0,
+      child: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: ListenableBuilder(
+              listenable: Listenable.merge([account, account.sync]),
+              builder: (context, _) => ListView(
+                padding: const EdgeInsets.all(24),
+                children: [
+                  if (account.awaitingPasswordReset)
+                    _completeReset(context)
+                  else if (account.user case final user?)
+                    _signedIn(context, user.email)
+                  else
+                    _signedOut(context),
+                  if (account.message case final message?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 16),
+                      child: Semantics(liveRegion: true, child: Text(message)),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -115,7 +120,7 @@ class _AccountPageState extends State<AccountPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
-              'Use the same account on Windows and Android to sync likes and resume points.',
+              'Use the same account on Windows and Android to restore your listening history and continue from your saved position.',
             ),
             const SizedBox(height: 22),
             TextFormField(
@@ -141,8 +146,7 @@ class _AccountPageState extends State<AccountPage> {
                 readOnly: account.working,
                 decoration: const InputDecoration(
                   labelText: 'Code or link from email',
-                  helperText:
-                      'Accepts an email code or the redirect URL from your browser.',
+                  helperText: 'Accepts an email code or the redirect URL from your browser.',
                 ),
                 keyboardType: TextInputType.text,
                 autofillHints: const [AutofillHints.oneTimeCode],
@@ -324,6 +328,81 @@ class _AccountPageState extends State<AccountPage> {
           onPressed: account.working ? null : account.signOut,
           child: const Text('Sign out on this device'),
         ),
+        if (account.user != null && !account.working) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final exported = await account.exportAccountData();
+              if (context.mounted) {
+                if (exported != null) {
+                  await showDialog<void>(
+                    context: context,
+                    builder: (dialog) => AlertDialog(
+                      title: const Text('Account data'),
+                      content: SingleChildScrollView(
+                        child: SelectableText(exported),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialog),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  );
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('No account data to export')),
+                  );
+                }
+              }
+            },
+            icon: const Icon(Icons.download),
+            label: const Text('Export data'),
+          ),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final confirmed = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('Delete account?'),
+                  content: const Text(
+                    'This will permanently delete your REVOLVIX account and all sync data.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('Cancel'),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('Delete'),
+                    ),
+                  ],
+                ),
+              );
+              if (!context.mounted || confirmed != true) return;
+              final messenger = ScaffoldMessenger.of(context);
+              final navigator = Navigator.of(context);
+              final deleted = await account.deleteAccount();
+              if (!context.mounted) return;
+              if (deleted) {
+                navigator.popUntil((route) => route.isFirst);
+                messenger.showSnackBar(
+                  const SnackBar(content: Text('Account deleted successfully')),
+                );
+              } else {
+                messenger.showSnackBar(
+                  const SnackBar(
+                    content: Text('Could not delete account. Try again.'),
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.delete),
+            label: const Text('Delete account'),
+          ),
+        ],
       ],
     );
   }
@@ -386,52 +465,55 @@ class _DevicesPageState extends State<_DevicesPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Connected devices')),
-    body: FutureBuilder<List<CloudDevice>>(
-      future: _items,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(
-            child: TextButton(
-              onPressed: () => setState(() => _items = widget.sync.devices()),
-              child: const Text('Could not load devices. Retry'),
-            ),
-          );
-        }
-        final devices = snapshot.data;
-        if (devices == null) {
-          return const Center(child: CircularProgressIndicator.adaptive());
-        }
-        if (devices.isEmpty) {
-          return const Center(child: Text('No linked devices yet.'));
-        }
-        return ListView(
-          children: [
-            for (final device in devices)
-              ListTile(
-                leading: Icon(
-                  device.platform == 'windows'
-                      ? Icons.desktop_windows
-                      : Icons.smartphone,
-                ),
-                title: Text(device.label),
-                subtitle: Text(
-                  device.id == widget.sync.deviceId
-                      ? 'This device'
-                      : device.revoked
-                      ? 'Unlinked'
-                      : 'Linked',
-                ),
-                trailing: device.revoked || device.id == widget.sync.deviceId
-                    ? null
-                    : IconButton(
-                        tooltip: 'Unlink ${device.label}',
-                        onPressed: () => _unlink(device),
-                        icon: const Icon(Icons.link_off),
-                      ),
+    body: LiquidGlassContainer(
+      radius: 0,
+      child: FutureBuilder<List<CloudDevice>>(
+        future: _items,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: TextButton(
+                onPressed: () => setState(() => _items = widget.sync.devices()),
+                child: const Text('Could not load devices. Retry'),
               ),
-          ],
-        );
-      },
+            );
+          }
+          final devices = snapshot.data;
+          if (devices == null) {
+            return const Center(child: CircularProgressIndicator.adaptive());
+          }
+          if (devices.isEmpty) {
+            return const Center(child: Text('No linked devices yet.'));
+          }
+          return ListView(
+            children: [
+              for (final device in devices)
+                ListTile(
+                  leading: Icon(
+                    device.platform == 'windows'
+                        ? Icons.desktop_windows
+                        : Icons.smartphone,
+                  ),
+                  title: Text(device.label),
+                  subtitle: Text(
+                    device.id == widget.sync.deviceId
+                        ? 'This device'
+                        : device.revoked
+                        ? 'Unlinked'
+                        : 'Linked',
+                  ),
+                  trailing: device.revoked || device.id == widget.sync.deviceId
+                      ? null
+                      : IconButton(
+                          tooltip: 'Unlink ${device.label}',
+                          onPressed: () => _unlink(device),
+                          icon: const Icon(Icons.link_off),
+                        ),
+                ),
+            ],
+          );
+        },
+      ),
     ),
   );
 

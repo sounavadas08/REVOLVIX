@@ -40,9 +40,7 @@ class OpenSubsonicConfig {
       throw const FormatException('Enter a valid server URL.');
     }
     final isLoopback =
-        uri.host == '127.0.0.1' ||
-        uri.host == 'localhost' ||
-        uri.host == '::1';
+        uri.host == '127.0.0.1' || uri.host == 'localhost' || uri.host == '::1';
     if (uri.scheme != 'https' && !(isLoopback && uri.scheme == 'http')) {
       throw const FormatException(
         'Remote OpenSubsonic servers must use HTTPS.',
@@ -213,13 +211,17 @@ class OpenSubsonicProvider
         final seconds = raw['duration'];
         final coverId = raw['coverArt']?.toString();
         final suffix = raw['suffix']?.toString().toLowerCase();
-        final extension = suffix != null && LocalLibrary.extensions.contains(suffix)
+        final extension =
+            suffix != null && LocalLibrary.extensions.contains(suffix)
             ? suffix
             : null;
         items.add(
           CatalogItem(
             source: source,
             externalId: id,
+            historyScope: sha256
+                .convert(utf8.encode(config.origin.toString()))
+                .toString(),
             title: title,
             artist: raw['artist']?.toString() ?? '',
             album: raw['album']?.toString() ?? '',
@@ -304,7 +306,9 @@ class OpenSubsonicProvider
     final stage = await Directory.systemTemp.createTemp('revolvix-dl-');
     try {
       final request = await _client.getUrl(uri).timeout(_timeout);
-      final response = await request.close().timeout(const Duration(minutes: 2));
+      final response = await request.close().timeout(
+        const Duration(minutes: 2),
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw const OpenSubsonicException(
           'Could not download this track from the server.',
@@ -313,7 +317,8 @@ class OpenSubsonicProvider
       final safeTitle = item.title
           .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
           .trim();
-      final name = '${safeTitle.isEmpty ? item.externalId : safeTitle}.$extension';
+      final name =
+          '${safeTitle.isEmpty ? item.externalId : safeTitle}.$extension';
       final file = File(p.join(stage.path, name));
       await response.cast<List<int>>().pipe(file.openWrite());
       return await library.importFiles([XFile(file.path, name: name)]);
@@ -396,8 +401,7 @@ class OpenSubsonicProvider
       .replace(
         queryParameters: {
           for (final entry in uri.queryParameters.entries)
-            entry.key:
-                const {'t', 's', 'p', 'apiKey'}.contains(entry.key)
+            entry.key: const {'t', 's', 'p', 'apiKey'}.contains(entry.key)
                 ? '[REDACTED]'
                 : entry.value,
         },

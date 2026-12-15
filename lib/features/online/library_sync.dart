@@ -30,7 +30,7 @@ class LibrarySync extends ChangeNotifier {
   int? _dismissedResume;
   bool _registered = false;
   bool _foreground = true;
-  bool _running = false;
+  Completer<void>? _inFlight;
   bool _rerun = false;
   bool _disposed = false;
   bool _relinking = false;
@@ -38,6 +38,14 @@ class LibrarySync extends ChangeNotifier {
   Map<String, TrackMetadata> _favorites = {};
   CloudResume? _resume;
   SyncStatus status = SyncStatus.signedOut;
+
+  String? get owner => _owner;
+  List<CloudResume> _history = const [];
+  List<CloudResume> get history => _history;
+  String? get savedQueue => _owner == null ? null : _cache.savedQueue(_owner!);
+  void saveQueue(String queue) {
+    if (_owner case final owner?) _cache.saveQueue(owner, queue);
+  }
 
   bool get active => _owner != null;
   String? get deviceId => _deviceId;
@@ -82,10 +90,13 @@ class LibrarySync extends ChangeNotifier {
       _queue(SyncKind.favorite, {...track.toJson(), 'liked': liked});
 
   void saveResume(ResumePoint point) {
-    if (point.position <= Duration.zero) return;
+    saveCheckpoint(TrackMetadata.fromLocal(point.track), point.position);
+  }
+
+  void saveCheckpoint(TrackMetadata track, Duration position) {
     _queue(SyncKind.resume, {
-      ...TrackMetadata.fromLocal(point.track).toJson(),
-      'position_ms': point.position.inMilliseconds.clamp(0, 2147483647),
+      ...track.toJson(),
+      'position_ms': position.inMilliseconds.clamp(0, 2147483647),
     });
   }
 
@@ -102,6 +113,16 @@ class LibrarySync extends ChangeNotifier {
     _schedule(const Duration(milliseconds: 350));
   }
 
+  Future<void> flushBeforeSignOut() async {
+    final owner = _owner;
+    await _inFlight?.future;
+    while (owner != null && owner == _owner && pending > 0 && !_disposed) {
+      final before = pending;
+      await refresh();
+      if (pending >= before || status == SyncStatus.offline) break;
+    }
+  }
+
   Future<void> refresh() async {
     final owner = _owner;
     final device = _deviceId;
@@ -112,12 +133,13 @@ class LibrarySync extends ChangeNotifier {
       return;
     }
     _timer?.cancel();
-    if (_running) {
+    if (_inFlight case final active?) {
       _rerun = true;
+      await active.future;
       return;
     }
 
-    _running = true;
+    _inFlight = Completer<void>();
     final generation = _generation;
     status = SyncStatus.syncing;
     notifyListeners();
@@ -163,7 +185,8 @@ class LibrarySync extends ChangeNotifier {
       status = SyncStatus.offline;
       _reload();
     } finally {
-      _running = false;
+      _inFlight!.complete();
+      _inFlight = null;
       final due = _rerun
           ? const Duration(milliseconds: 200)
           : Duration(
@@ -241,6 +264,9 @@ class LibrarySync extends ChangeNotifier {
     _favorites = owner == null
         ? {}
         : {for (final track in _cache.favorites(owner)) track.key: track};
+    _history = owner == null
+        ? const []
+        : List.unmodifiable(_cache.history(owner));
     _resume = owner == null ? null : _cache.resume(owner);
     notifyListeners();
   }

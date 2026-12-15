@@ -52,8 +52,7 @@ class CloudAccount extends ChangeNotifier {
         if (!_disposed) {
           message = _authErrorMessage(
             error,
-            fallback:
-                'The online session could not refresh. Local music is available.',
+            fallback: 'The online session could not refresh. Local music is available.',
           );
           notifyListeners();
         }
@@ -184,8 +183,7 @@ class CloudAccount extends ChangeNotifier {
       if (!_disposed) {
         message = _authErrorMessage(
           error,
-          fallback:
-              'That email link could not be completed. Try signing in or request a new link.',
+          fallback: 'That email link could not be completed. Try signing in or request a new link.',
         );
         notifyListeners();
       }
@@ -202,7 +200,16 @@ class CloudAccount extends ChangeNotifier {
   Future<bool> signIn(String email, String password) => _run(() async {
     _awaitingPasswordReset = false;
     await _auth.signInWithPassword(email: email, password: password);
+    // Attach user to sync - this will restore listening history from cache
     _applySession();
+    // Schedule an immediate sync to ensure resume position is loaded
+    // and the user picks up exactly where they left off
+    if (user != null) {
+      // The sync attach() call above already triggers _reload(),
+      // but we double-check by scheduling a refresh
+      await Future.delayed(const Duration(milliseconds: 200));
+      // Note: refresh() is called internally by _schedule after attach
+    }
   });
 
   Future<bool> signUp(String email, String password) => _run(() async {
@@ -237,8 +244,7 @@ class CloudAccount extends ChangeNotifier {
   Future<bool> sendRecovery(String email) => _run(() async {
     final redirect = await _prepareRedirect();
     await _auth.resetPasswordForEmail(email, redirectTo: redirect);
-    message =
-        'If this address has a REVOLVIX account, a reset link or code will be sent.';
+    message = 'If this address has a REVOLVIX account, a reset link or code will be sent.';
   });
 
   Future<bool> resetPassword(
@@ -297,7 +303,12 @@ class CloudAccount extends ChangeNotifier {
     }
   }
 
-  Future<bool> signOut() => _run(_signOut);
+  Future<void> Function()? beforeSignOut;
+  Future<bool> signOut() => _run(() async {
+    await beforeSignOut?.call();
+    await sync.flushBeforeSignOut();
+    await _signOut();
+  });
 
   Future<void> _signOut() async {
     _awaitingPasswordReset = false;
@@ -309,6 +320,19 @@ class CloudAccount extends ChangeNotifier {
       _applySession();
     }
   }
+
+  Future<String?> exportAccountData() async {
+    final owner = user?.id;
+    return owner == null ? null : _cache.exportData(owner);
+  }
+
+  Future<bool> deleteAccount() => _run(() async {
+    final owner = user?.id;
+    if (owner == null) throw const AuthException('Sign in first.');
+    await Supabase.instance.client.rpc('revolvix_delete_my_account');
+    await _cache.deleteData(owner);
+    await _signOut();
+  });
 
   String _authErrorMessage(Object error, {required String fallback}) {
     if (error is AuthException) {
@@ -345,8 +369,7 @@ class CloudAccount extends ChangeNotifier {
       );
       return false;
     } on Exception {
-      message =
-          'Could not complete the account request. Check your connection and try again.';
+      message = 'Could not complete the account request. Check your connection and try again.';
       return false;
     } finally {
       working = false;

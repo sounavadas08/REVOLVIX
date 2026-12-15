@@ -1,7 +1,8 @@
 # Online milestone verification
 
-- The account and library-sync build compiled for Windows and Android. A native Android API 35 fixture opened the sign-in, registration and recovery UI.
-- Isolated PostgreSQL checks covered owner and session isolation, idempotency, conflict rejection, resume markers, device revocation and deletion cascades.
-- Flutter tests covered local playback-library behavior, persisted offline edits, retry after a lost response, account switching, stale-write conflicts, remote resume metadata and relink recovery.
-- Hosted Supabase sign-in, email delivery and Windows-to-Android sync require a staging project. See the [online setup guide](../../../docs/online-setup.md).
+- The account, account-scoped listening history, export/deletion UI, and library-sync build compiled for Windows (`revolvix.exe`) and Android (`app-debug.apk`). A native Android API 35 fixture opened the sign-in, registration and recovery UI.
+- Isolated PostgreSQL checks (8/8 tests in `supabase/tests/online_sync.test.mjs`) covered owner and session isolation, idempotency, conflict rejection, resume markers, ordered per-track history retrieval across logins (including provider-keyed tracks), device revocation, and `public.revolvix_delete_my_account()` deletion cascades.
+- Flutter tests (`flutter test`, 26 tests total across local library, shell/player/theme, lyrics, online search, and online sync) covered local playback-library behavior, persisted offline edits, retry after a lost response, account switching, offline listening history and paused checkpoint restoration, stale-write conflicts, remote resume metadata, and relink recovery.
+- Migrations `202612130001_library_schema.sql` and `202612130002_online_sync.sql` are applied to the staging project (`chknhzxjtacizueglmvk`); `202612150001_listening_history.sql` is verified in isolated PostgreSQL and still needs deployment to staging (`supabase_mcp` `apply_migration` timed out waiting for destructive-query confirmation).
+- Hosted Supabase sign-in, email delivery, self-service account deletion, and Windows-to-Android sync require deploying the third migration and testing against the staging project. See the [online setup guide](../../../docs/online-setup.md).
 - Online provider changes require separate native and provider-policy verification before release.

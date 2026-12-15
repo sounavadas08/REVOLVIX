@@ -9,7 +9,8 @@ enum ProviderSource {
   internetArchive('Internet Archive'),
   itunes('iTunes preview'),
   musicbrainz('MusicBrainz'),
-  youtube('YouTube');
+  youtube('YouTube'),
+  jiosaavn('JioSaavn');
 
   const ProviderSource(this.label);
   final String label;
@@ -49,6 +50,8 @@ class CatalogItem {
     this.fileExtension,
     this.streamUrl,
     this.qualityLabel,
+    this.historyScope,
+    this.genre,
   });
 
   factory CatalogItem.fromLocal(LocalTrack track) => CatalogItem(
@@ -61,6 +64,7 @@ class CatalogItem {
     coverPath: track.coverPath,
     sha256: track.id,
     streamable: true,
+    genre: track.artist.isNotEmpty ? null : '', // Genre not available from local tags in current impl
   );
 
   factory CatalogItem.fromCloud(TrackMetadata meta) => CatalogItem(
@@ -94,6 +98,11 @@ class CatalogItem {
   final String? fileExtension;
   final String? streamUrl;
   final String? qualityLabel;
+  final String? historyScope;
+  final String? genre;
+
+  String get historyKey =>
+      historyScope == null ? key : '${source.name}:$historyScope.$externalId';
 
   String get key => '${source.name}:$externalId';
 
@@ -120,12 +129,14 @@ class ResolvedPlayback {
     this.uri,
     this.headers = const {},
     this.localTrack,
+    this.accessDenied = false,
     this.unavailableReason,
   });
 
   final Uri? uri;
   final Map<String, String> headers;
   final LocalTrack? localTrack;
+  final bool accessDenied;
   final String? unavailableReason;
 
   bool get isPlayable => uri != null || localTrack != null;

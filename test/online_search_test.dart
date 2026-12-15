@@ -9,6 +9,7 @@ import 'package:revolvix/features/online/sync_models.dart';
 import 'package:revolvix/features/providers/audius_provider.dart';
 import 'package:revolvix/features/providers/internet_archive_provider.dart';
 import 'package:revolvix/features/providers/itunes_preview_provider.dart';
+import 'package:revolvix/features/providers/jiosaavn_metadata_provider.dart';
 import 'package:revolvix/features/providers/musicbrainz_provider.dart';
 import 'package:revolvix/features/providers/online_search_controller.dart';
 import 'package:revolvix/features/providers/opensubsonic_provider.dart';
@@ -45,6 +46,9 @@ class _FakeHttpClient implements HttpClient {
   responder;
 
   @override
+  set connectionTimeout(Duration? value) {}
+
+  @override
   Future<HttpClientRequest> getUrl(Uri url) async =>
       _FakeRequest(url, responder);
 
@@ -64,6 +68,9 @@ class _FakeRequest implements HttpClientRequest {
   responder;
   @override
   final HttpHeaders headers = _FakeHeaders();
+
+  @override
+  set followRedirects(bool value) {}
 
   @override
   Future<HttpClientResponse> close() async {
@@ -132,12 +139,108 @@ class _InMemoryServerStore extends OpenSubsonicStore {
 }
 
 void main() {
+  test(
+    'JioSaavn resolves only the selected, available track on its CDN',
+    () async {
+      const item = CatalogItem(
+        source: ProviderSource.jiosaavn,
+        externalId: 'fixture',
+        title: 'Fixture',
+        artist: 'Test Artist',
+      );
+      var rights = 0;
+      var media = 'ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyn8zYtW3UaiIcO7UvWvBrag==';
+      final provider = JioSaavnMetadataProvider(
+        enablePlayback: true,
+        clientFactory: () => _FakeHttpClient((uri, _) {
+          expect(uri.queryParameters['__call'], 'song.getDetails');
+          expect(uri.queryParameters['pids'], item.externalId);
+          return (
+            status: 200,
+            body: jsonEncode({
+              'songs': [
+                {
+                  'id': 'fixture',
+                  'type': 'song',
+                  'more_info': {
+                    'rights': {'code': rights},
+                    'encrypted_media_url': media,
+                  },
+                },
+              ],
+            }),
+          );
+        }),
+      );
+      expect(
+        (await provider.resolvePlayback(item)).uri,
+        Uri.parse('https://aac.saavncdn.com/fixture.mp4'),
+      );
+      rights = 1;
+      expect((await provider.resolvePlayback(item)).isPlayable, isFalse);
+      rights = 0;
+      media = 'ID2ieOjCrwdZENEJmV3zZhEUPLwdp0LS1OxmXWvzXQM=';
+      expect((await provider.resolvePlayback(item)).isPlayable, isFalse);
+    },
+  );
+
+  test('exact catalog title ranks ahead of generic playable matches', () {
+    const official = CatalogItem(
+      source: ProviderSource.jiosaavn,
+      externalId: 'official',
+      title: 'Aankhein',
+      artist: 'Navjot Ahuja',
+    );
+    const generic = CatalogItem(
+      source: ProviderSource.audius,
+      externalId: 'cover',
+      title: 'aankhein',
+      artist: 'Fanindra Bhardwaj',
+      streamable: true,
+    );
+    expect(
+      scoreCatalogRelevance('aankhein', official),
+      greaterThan(scoreCatalogRelevance('aankhein', generic)),
+    );
+    expect(
+      scoreCatalogRelevance('aankhein fanindra', generic),
+      greaterThan(scoreCatalogRelevance('aankhein fanindra', official)),
+    );
+  });
+
+  test('YouTube 403 returns a recoverable error without raw downloader output', () async {
+    final provider = YouTubeProvider(
+      runner: _FakeYtDlpRunner(
+        onRun: (_) => const YtDlpResult(
+          exitCode: 1,
+          stdout: '',
+          stderr:
+              'ERROR: unable to download video data: HTTP Error 403: Forbidden',
+        ),
+      ),
+    );
+    final result = await provider.resolvePlayback(
+      const CatalogItem(
+        source: ProviderSource.youtube,
+        externalId: 'test',
+        title: 'Test',
+        artist: 'Artist',
+      ),
+    );
+    expect(result.accessDenied, isTrue);
+    expect(result.isPlayable, isFalse);
+    expect(result.unavailableReason, isNot(contains('ERROR')));
+  });
+
   test('recording matcher normalizes text and distinguishes variants', () {
     expect(
       normalizeTrackText('Midnight City (Remastered 2020) [feat. Guest]'),
       'midnight city',
     );
-    expect(detectVariant('Midnight City (Live at Paris)'), RecordingVariant.live);
+    expect(
+      detectVariant('Midnight City (Live at Paris)'),
+      RecordingVariant.live,
+    );
     expect(detectVariant('Midnight City - Remix'), RecordingVariant.remix);
 
     const local = LocalTrack(
@@ -176,54 +279,57 @@ void main() {
     expect(liveMatch.score, lessThan(studioMatch.score));
   });
 
-  test('MusicBrainzProvider parses recordings and Cover Art Archive URLs', () async {
-    String? seenUserAgent;
-    final provider = MusicBrainzProvider(
-      client: _FakeHttpClient((uri, headers) {
-        seenUserAgent = headers.value(HttpHeaders.userAgentHeader);
-        expect(uri.host, 'musicbrainz.org');
-        expect(uri.queryParameters['query'], 'horizon');
-        return (
-          status: 200,
-          body: jsonEncode({
-            'recordings': [
-              {
-                'id': 'rec-1',
-                'title': 'Horizon (Live)',
-                'length': 185000,
-                'disambiguation': 'live recording',
-                'isrcs': ['USRC17607839'],
-                'artist-credit': [
-                  {'name': 'Aurora', 'joinphrase': ''},
-                ],
-                'releases': [
-                  {'id': 'rel-1', 'title': 'Skyline'},
-                ],
-              },
-            ],
-          }),
-        );
-      }),
-    );
+  test(
+    'MusicBrainzProvider parses recordings and Cover Art Archive URLs',
+    () async {
+      String? seenUserAgent;
+      final provider = MusicBrainzProvider(
+        client: _FakeHttpClient((uri, headers) {
+          seenUserAgent = headers.value(HttpHeaders.userAgentHeader);
+          expect(uri.host, 'musicbrainz.org');
+          expect(uri.queryParameters['query'], 'horizon');
+          return (
+            status: 200,
+            body: jsonEncode({
+              'recordings': [
+                {
+                  'id': 'rec-1',
+                  'title': 'Horizon (Live)',
+                  'length': 185000,
+                  'disambiguation': 'live recording',
+                  'isrcs': ['USRC17607839'],
+                  'artist-credit': [
+                    {'name': 'Aurora', 'joinphrase': ''},
+                  ],
+                  'releases': [
+                    {'id': 'rel-1', 'title': 'Skyline'},
+                  ],
+                },
+              ],
+            }),
+          );
+        }),
+      );
 
-    final results = await provider.search('horizon');
-    expect(seenUserAgent, contains('REVOLVIX/'));
-    expect(results.error, isNull);
-    expect(results.items, hasLength(1));
-    final item = results.items.single;
-    expect(item.title, 'Horizon (Live)');
-    expect(item.artist, 'Aurora');
-    expect(item.album, 'Skyline');
-    expect(item.duration, const Duration(seconds: 185));
-    expect(item.variant, RecordingVariant.live);
-    expect(item.isrc, 'USRC17607839');
-    expect(
-      item.artworkUrl,
-      'https://coverartarchive.org/release/rel-1/front-250',
-    );
-    expect(item.streamable, isFalse);
-    expect(item.downloadable, isFalse);
-  });
+      final results = await provider.search('horizon');
+      expect(seenUserAgent, contains('REVOLVIX/'));
+      expect(results.error, isNull);
+      expect(results.items, hasLength(1));
+      final item = results.items.single;
+      expect(item.title, 'Horizon (Live)');
+      expect(item.artist, 'Aurora');
+      expect(item.album, 'Skyline');
+      expect(item.duration, const Duration(seconds: 185));
+      expect(item.variant, RecordingVariant.live);
+      expect(item.isrc, 'USRC17607839');
+      expect(
+        item.artworkUrl,
+        'https://coverartarchive.org/release/rel-1/front-250',
+      );
+      expect(item.streamable, isFalse);
+      expect(item.downloadable, isFalse);
+    },
+  );
 
   test('OpenSubsonicConfig enforces HTTPS remotely and redacts secrets', () {
     expect(
@@ -252,147 +358,163 @@ void main() {
     expect(redacted, contains('id=1'));
   });
 
-  test('OpenSubsonicProvider verifies roles, searches, streams and downloads', () async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
+  test(
+    'OpenSubsonicProvider verifies roles, searches, streams and downloads',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
 
-    server.listen((request) async {
-      final path = request.uri.path;
-      if (path.endsWith('/ping.view')) {
-        request.response
-          ..headers.contentType = ContentType.json
-          ..write(jsonEncode({'subsonic-response': {'status': 'ok'}}));
-      } else if (path.endsWith('/getOpenSubsonicExtensions.view')) {
-        request.response
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode({
-              'subsonic-response': {
-                'status': 'ok',
-                'openSubsonicExtensions': [
-                  {'name': 'apiKeyAuthentication', 'versions': [1]},
-                ],
-              },
-            }),
-          );
-      } else if (path.endsWith('/getUser.view')) {
-        request.response
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode({
-              'subsonic-response': {
-                'status': 'ok',
-                'user': {'streamRole': true, 'downloadRole': true},
-              },
-            }),
-          );
-      } else if (path.endsWith('/search3.view')) {
-        request.response
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode({
-              'subsonic-response': {
-                'status': 'ok',
-                'searchResult3': {
-                  'song': [
+      server.listen((request) async {
+        final path = request.uri.path;
+        if (path.endsWith('/ping.view')) {
+          request.response
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'subsonic-response': {'status': 'ok'},
+              }),
+            );
+        } else if (path.endsWith('/getOpenSubsonicExtensions.view')) {
+          request.response
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'subsonic-response': {
+                  'status': 'ok',
+                  'openSubsonicExtensions': [
                     {
-                      'id': 'song-99',
-                      'title': 'Signal Tone',
-                      'artist': 'Lab',
-                      'album': 'Fixtures',
-                      'duration': 2,
-                      'suffix': 'wav',
-                      'coverArt': 'cov-99',
+                      'name': 'apiKeyAuthentication',
+                      'versions': [1],
                     },
                   ],
                 },
-              },
-            }),
-          );
-      } else if (path.endsWith('/download.view')) {
-        request.response
-          ..headers.contentType = ContentType('audio', 'wav')
-          ..add(testWave());
-      } else {
-        request.response.statusCode = HttpStatus.notFound;
-      }
-      await request.response.close();
-    });
+              }),
+            );
+        } else if (path.endsWith('/getUser.view')) {
+          request.response
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'subsonic-response': {
+                  'status': 'ok',
+                  'user': {'streamRole': true, 'downloadRole': true},
+                },
+              }),
+            );
+        } else if (path.endsWith('/search3.view')) {
+          request.response
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'subsonic-response': {
+                  'status': 'ok',
+                  'searchResult3': {
+                    'song': [
+                      {
+                        'id': 'song-99',
+                        'title': 'Signal Tone',
+                        'artist': 'Lab',
+                        'album': 'Fixtures',
+                        'duration': 2,
+                        'suffix': 'wav',
+                        'coverArt': 'cov-99',
+                      },
+                    ],
+                  },
+                },
+              }),
+            );
+        } else if (path.endsWith('/download.view')) {
+          request.response
+            ..headers.contentType = ContentType('audio', 'wav')
+            ..add(testWave());
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
 
-    final store = _InMemoryServerStore();
-    final mb = MusicBrainzProvider(
-      client: _FakeHttpClient((_, _) => (status: 200, body: '{"recordings":[]}')),
-    );
-    final audius = AudiusProvider(
-      client: _FakeHttpClient((_, _) => (status: 200, body: '{"data":[]}')),
-    );
-    final archive = InternetArchiveProvider(
-      client: _FakeHttpClient((_, _) => (status: 200, body: '{"response":{"docs":[]}}')),
-    );
-    final itunes = ItunesPreviewProvider(
-      client: _FakeHttpClient((_, _) => (status: 200, body: '{"results":[]}')),
-    );
-    final controller = OnlineSearchController(
-      audius: audius,
-      internetArchive: archive,
-      itunes: itunes,
-      musicBrainz: mb,
-      youtube: YouTubeProvider(runner: _FakeYtDlpRunner()),
-      serverStore: store,
-    );
-    addTearDown(controller.dispose);
+      final store = _InMemoryServerStore();
+      final mb = MusicBrainzProvider(
+        client: _FakeHttpClient(
+          (_, _) => (status: 200, body: '{"recordings":[]}'),
+        ),
+      );
+      final audius = AudiusProvider(
+        client: _FakeHttpClient((_, _) => (status: 200, body: '{"data":[]}')),
+      );
+      final archive = InternetArchiveProvider(
+        client: _FakeHttpClient(
+          (_, _) => (status: 200, body: '{"response":{"docs":[]}}'),
+        ),
+      );
+      final itunes = ItunesPreviewProvider(
+        client: _FakeHttpClient(
+          (_, _) => (status: 200, body: '{"results":[]}'),
+        ),
+      );
+      final controller = OnlineSearchController(
+        audius: audius,
+        internetArchive: archive,
+        itunes: itunes,
+        musicBrainz: mb,
+        youtube: YouTubeProvider(runner: _FakeYtDlpRunner()),
+        serverStore: store,
+      );
+      addTearDown(controller.dispose);
 
-    final connected = await controller.connectOpenSubsonic(
-      OpenSubsonicConfig.parse(
-        url: 'http://127.0.0.1:${server.port}',
-        username: 'tester',
-        secret: 'pw',
-      ),
-    );
-    expect(connected, isTrue);
-    expect(controller.serverConnected, isTrue);
+      final connected = await controller.connectOpenSubsonic(
+        OpenSubsonicConfig.parse(
+          url: 'http://127.0.0.1:${server.port}',
+          username: 'tester',
+          secret: 'pw',
+        ),
+      );
+      expect(connected, isTrue);
+      expect(controller.serverConnected, isTrue);
 
-    await controller.searchOnline('signal', scope: SearchScope.opensubsonic);
-    expect(controller.onlineItems, hasLength(1));
-    final song = controller.onlineItems.single;
-    expect(song.streamable, isTrue);
-    expect(song.downloadable, isTrue);
+      await controller.searchOnline('signal', scope: SearchScope.opensubsonic);
+      expect(controller.onlineItems, hasLength(1));
+      final song = controller.onlineItems.single;
+      expect(song.streamable, isTrue);
+      expect(song.downloadable, isTrue);
 
-    final resolved = await controller.resolveItem(song, const []);
-    expect(resolved.isPlayable, isTrue);
-    expect(resolved.uri.toString(), contains('/rest/stream.view'));
+      final resolved = await controller.resolveItem(song, const []);
+      expect(resolved.isPlayable, isTrue);
+      expect(resolved.uri.toString(), contains('/rest/stream.view'));
 
-    final fromCatalog = await controller.resolveItem(
-      const CatalogItem(
-        source: ProviderSource.itunes,
-        externalId: 'catalog-99',
-        title: 'Signal Tone',
-        artist: 'Lab',
-      ),
-      const [],
-    );
-    expect(fromCatalog.uri?.path, resolved.uri?.path);
-    expect(fromCatalog.uri?.queryParameters['id'], 'song-99');
-    final differentArtist = await controller.resolveItem(
-      const CatalogItem(
-        source: ProviderSource.itunes,
-        externalId: 'catalog-other',
-        title: 'Signal Tone',
-        artist: 'Another artist',
-      ),
-      const [],
-    );
-    expect(differentArtist.isPlayable, isFalse);
+      final fromCatalog = await controller.resolveItem(
+        const CatalogItem(
+          source: ProviderSource.itunes,
+          externalId: 'catalog-99',
+          title: 'Signal Tone',
+          artist: 'Lab',
+        ),
+        const [],
+      );
+      expect(fromCatalog.uri?.path, resolved.uri?.path);
+      expect(fromCatalog.uri?.queryParameters['id'], 'song-99');
+      final differentArtist = await controller.resolveItem(
+        const CatalogItem(
+          source: ProviderSource.itunes,
+          externalId: 'catalog-other',
+          title: 'Signal Tone',
+          artist: 'Another artist',
+        ),
+        const [],
+      );
+      expect(differentArtist.isPlayable, isFalse);
 
-    final root = await Directory.systemTemp.createTemp('revolvix-dl-test-');
-    addTearDown(() => root.delete(recursive: true));
-    final library = await LocalLibrary.open(root);
-    addTearDown(library.close);
+      final root = await Directory.systemTemp.createTemp('revolvix-dl-test-');
+      addTearDown(() => root.delete(recursive: true));
+      final library = await LocalLibrary.open(root);
+      addTearDown(library.close);
 
-    final imported = await controller.downloadItem(song, library);
-    expect(imported?.added, 1);
-    expect(library.tracks().single.title, 'Signal Tone');
-  });
+      final imported = await controller.downloadItem(song, library);
+      expect(imported?.added, 1);
+      expect(library.tracks().single.title, 'Signal Tone');
+    },
+  );
 
   test('OnlineSearchController matches cloud metadata without duplicating local tracks', () {
     final controller = OnlineSearchController(
@@ -400,13 +522,19 @@ void main() {
         client: _FakeHttpClient((_, _) => (status: 200, body: '{"data":[]}')),
       ),
       internetArchive: InternetArchiveProvider(
-        client: _FakeHttpClient((_, _) => (status: 200, body: '{"response":{"docs":[]}}')),
+        client: _FakeHttpClient(
+          (_, _) => (status: 200, body: '{"response":{"docs":[]}}'),
+        ),
       ),
       itunes: ItunesPreviewProvider(
-        client: _FakeHttpClient((_, _) => (status: 200, body: '{"results":[]}')),
+        client: _FakeHttpClient(
+          (_, _) => (status: 200, body: '{"results":[]}'),
+        ),
       ),
       musicBrainz: MusicBrainzProvider(
-        client: _FakeHttpClient((_, _) => (status: 200, body: '{"recordings":[]}')),
+        client: _FakeHttpClient(
+          (_, _) => (status: 200, body: '{"recordings":[]}'),
+        ),
       ),
       youtube: YouTubeProvider(runner: _FakeYtDlpRunner()),
       serverStore: _InMemoryServerStore(),
@@ -490,7 +618,10 @@ void main() {
     expect(iaResults.items.single.qualityLabel, 'FLAC');
     expect(iaResults.items.single.downloadable, isTrue);
     final iaResolved = await archive.resolvePlayback(iaResults.items.single);
-    expect(iaResolved.uri.toString(), 'https://archive.org/download/live-set-1/track.flac');
+    expect(
+      iaResolved.uri.toString(),
+      'https://archive.org/download/live-set-1/track.flac',
+    );
 
     final itunes = ItunesPreviewProvider(
       client: _FakeHttpClient((uri, _) {
@@ -505,8 +636,11 @@ void main() {
                 'artistName': 'Banjaare',
                 'collectionName': 'Bairan - Single',
                 'trackTimeMillis': 150857,
-                'artworkUrl100': 'https://is1-ssl.mzstatic.com/art/100x100bb.jpg',
+                'artworkUrl100':
+                    'https://is1-ssl.mzstatic.com/art/100x100bb.jpg',
                 'previewUrl': 'https://audio-ssl.itunes.apple.com/preview.m4a',
+                'trackViewUrl':
+                    'https://music.apple.com/in/song/bairan/1879493592',
               },
             ],
           }),
@@ -515,121 +649,140 @@ void main() {
     );
     final itunesResults = await itunes.search('Bairan');
     expect(itunesResults.items, hasLength(1));
-    expect(itunesResults.items.single.artworkUrl, 'https://is1-ssl.mzstatic.com/art/300x300bb.jpg');
+    expect(
+      itunesResults.items.single.artworkUrl,
+      'https://is1-ssl.mzstatic.com/art/300x300bb.jpg',
+    );
     expect(itunesResults.items.single.streamable, isFalse);
     expect(itunesResults.items.single.streamUrl, isNull);
-    expect((await itunes.resolvePlayback(itunesResults.items.single)).isPlayable, isFalse);
+    expect(itunesResults.items.single.externalUrl?.host, 'music.apple.com');
+    expect(
+      (await itunes.resolvePlayback(itunesResults.items.single)).isPlayable,
+      isFalse,
+    );
   });
 
-  test('fuzzy search predicts closest songs on typos locally and online', () async {
-    expect(
-      scoreTrackQuery('bairaan', title: 'Bairan', artist: 'Banjaare'),
-      greaterThan(0.75),
-    );
-    expect(
-      scoreTrackQuery('midnite cty', title: 'Midnight City', artist: 'M83'),
-      greaterThan(
-        scoreTrackQuery('midnite cty', title: 'You & I', artist: 'One Direction'),
-      ),
-    );
-    expect(querySpellingFallbacks('bairaan'), contains('bairan'));
-
-    final root = await Directory.systemTemp.createTemp('revolvix-fuzzy-local-');
-    addTearDown(() => root.delete(recursive: true));
-    final library = await LocalLibrary.open(root);
-    addTearDown(library.close);
-
-    final wav = File('${root.path}/Midnight City.wav');
-    await wav.writeAsBytes(testWave());
-    final other = File('${root.path}/Ambient Drone.wav');
-    await other.writeAsBytes(testWave(frequency: 220));
-    await library.importFiles([
-      XFile(wav.path),
-      XFile(other.path),
-    ]);
-
-    final localFuzzy = library.tracks(query: 'midnite cty');
-    expect(localFuzzy.map((track) => track.title), contains('Midnight City'));
-    expect(localFuzzy.first.title, 'Midnight City');
-
-    YtDlpResult youtubeRunner(List<String> args) {
-      final searchArg = args.firstWhere(
-        (arg) => arg.startsWith('ytsearch'),
-        orElse: () => '',
+  test(
+    'fuzzy search predicts closest songs on typos locally and online',
+    () async {
+      expect(
+        scoreTrackQuery('bairaan', title: 'Bairan', artist: 'Banjaare'),
+        greaterThan(0.75),
       );
-      // Only the corrected query finds the recording; the typo finds nothing,
-      // mirroring how the correction path is exercised for other providers.
-      if (!searchArg.contains('ytsearch15:Midnight City M83')) {
-        return const YtDlpResult(exitCode: 0, stdout: '', stderr: '');
+      expect(
+        scoreTrackQuery('midnite cty', title: 'Midnight City', artist: 'M83'),
+        greaterThan(
+          scoreTrackQuery(
+            'midnite cty',
+            title: 'You & I',
+            artist: 'One Direction',
+          ),
+        ),
+      );
+      expect(querySpellingFallbacks('bairaan'), contains('bairan'));
+
+      final root = await Directory.systemTemp.createTemp(
+        'revolvix-fuzzy-local-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final library = await LocalLibrary.open(root);
+      addTearDown(library.close);
+
+      final wav = File('${root.path}/Midnight City.wav');
+      await wav.writeAsBytes(testWave());
+      final other = File('${root.path}/Ambient Drone.wav');
+      await other.writeAsBytes(testWave(frequency: 220));
+      await library.importFiles([XFile(wav.path), XFile(other.path)]);
+
+      final localFuzzy = library.tracks(query: 'midnite cty');
+      expect(localFuzzy.map((track) => track.title), contains('Midnight City'));
+      expect(localFuzzy.first.title, 'Midnight City');
+
+      YtDlpResult youtubeRunner(List<String> args) {
+        final searchArg = args.firstWhere(
+          (arg) => arg.startsWith('ytsearch'),
+          orElse: () => '',
+        );
+        // Only the corrected query finds the recording; the typo finds nothing,
+        // mirroring how the correction path is exercised for other providers.
+        if (!searchArg.contains('ytsearch15:Midnight City M83')) {
+          return const YtDlpResult(exitCode: 0, stdout: '', stderr: '');
+        }
+        return YtDlpResult(
+          exitCode: 0,
+          stdout: jsonEncode({
+            'id': 'yt-mid',
+            'title': 'Midnight City',
+            'uploader': 'M83',
+            'duration': 243,
+            'thumbnail': 'https://i.ytimg.com/vi/yt-mid/hqdefault.jpg',
+          }),
+          stderr: '',
+        );
       }
-      return YtDlpResult(
-        exitCode: 0,
-        stdout: jsonEncode({
-          'id': 'yt-mid',
-          'title': 'Midnight City',
-          'uploader': 'M83',
-          'duration': 243,
-          'thumbnail': 'https://i.ytimg.com/vi/yt-mid/hqdefault.jpg',
-        }),
-        stderr: '',
-      );
-    }
 
-    final controller = OnlineSearchController(
-      audius: AudiusProvider(
-        client: _FakeHttpClient((uri, _) {
-          final q = uri.queryParameters['query'];
-          if (q == 'Midnight City M83') {
+      final controller = OnlineSearchController(
+        audius: AudiusProvider(
+          client: _FakeHttpClient((uri, _) {
+            final q = uri.queryParameters['query'];
+            if (q == 'Midnight City M83') {
+              return (
+                status: 200,
+                body: jsonEncode({
+                  'data': [
+                    {
+                      'id': 'a1',
+                      'title': 'Midnight City',
+                      'duration': 243,
+                      'is_streamable': true,
+                      'user': {'name': 'M83'},
+                    },
+                  ],
+                }),
+              );
+            }
+            return (status: 200, body: '{"data":[]}');
+          }),
+        ),
+        internetArchive: InternetArchiveProvider(
+          client: _FakeHttpClient(
+            (_, _) => (status: 200, body: '{"response":{"docs":[]}}'),
+          ),
+        ),
+        itunes: ItunesPreviewProvider(
+          client: _FakeHttpClient(
+            (_, _) => (status: 200, body: '{"results":[]}'),
+          ),
+        ),
+        musicBrainz: MusicBrainzProvider(
+          client: _FakeHttpClient((uri, _) {
+            expect(uri.queryParameters['query'], contains('~'));
             return (
               status: 200,
               body: jsonEncode({
-                'data': [
+                'recordings': [
                   {
-                    'id': 'a1',
+                    'id': 'mb-mid',
                     'title': 'Midnight City',
-                    'duration': 243,
-                    'is_streamable': true,
-                    'user': {'name': 'M83'},
+                    'artist-credit': [
+                      {'name': 'M83', 'joinphrase': ''},
+                    ],
                   },
                 ],
               }),
             );
-          }
-          return (status: 200, body: '{"data":[]}');
-        }),
-      ),
-      internetArchive: InternetArchiveProvider(
-        client: _FakeHttpClient((_, _) => (status: 200, body: '{"response":{"docs":[]}}')),
-      ),
-      itunes: ItunesPreviewProvider(
-        client: _FakeHttpClient((_, _) => (status: 200, body: '{"results":[]}')),
-      ),
-      musicBrainz: MusicBrainzProvider(
-        client: _FakeHttpClient((uri, _) {
-          expect(uri.queryParameters['query'], contains('~'));
-          return (
-            status: 200,
-            body: jsonEncode({
-              'recordings': [
-                {
-                  'id': 'mb-mid',
-                  'title': 'Midnight City',
-                  'artist-credit': [
-                    {'name': 'M83', 'joinphrase': ''},
-                  ],
-                },
-              ],
-            }),
-          );
-        }),
-      ),
-      youtube: YouTubeProvider(runner: _FakeYtDlpRunner(onRun: youtubeRunner)),
-      serverStore: _InMemoryServerStore(),
-    );
-    addTearDown(controller.dispose);
+          }),
+        ),
+        youtube: YouTubeProvider(
+          runner: _FakeYtDlpRunner(onRun: youtubeRunner),
+        ),
+        serverStore: _InMemoryServerStore(),
+      );
+      addTearDown(controller.dispose);
 
-    await controller.searchOnline('mignight cty', scope: SearchScope.catalog);
-    expect(controller.correctedQuery, 'Midnight City M83');
-    expect(controller.onlineItems.first.title, 'Midnight City');
-  });
+      await controller.searchOnline('mignight cty', scope: SearchScope.catalog);
+      expect(controller.correctedQuery, 'Midnight City M83');
+      expect(controller.onlineItems.first.title, 'Midnight City');
+    },
+  );
 }

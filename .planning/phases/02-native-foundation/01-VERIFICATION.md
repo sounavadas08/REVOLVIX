@@ -1,5 +1,7 @@
 # Native foundation verification
 
+Windows packaging follow-up on December 16. NSIS 3.13 packaged the existing x64 release build. A silent install on Windows 11 Pro x64 placed `app_links_plugin.dll` and `data/app.so` alongside the installed runner. The installed process started and remained responsive during the smoke check.
+
 Date recorded 13 December 2026.
 
 | Check | Evidence |

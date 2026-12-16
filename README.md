@@ -4,7 +4,7 @@ REVOLVIX is a Flutter music player for Android and Windows. Import your own audi
 
 ## Latest downloads
 
-[December 16, 2026 development build](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-16) ? 0.1.0+1
+[December 16, 2026 development build](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-16) (0.1.0+1)
 
 | Platform | Download | Build |
 | --- | --- | --- |

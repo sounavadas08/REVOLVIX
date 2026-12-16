@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -12,6 +13,10 @@ if (signingSettings.isFile) {
     signingSettings.inputStream().use(releaseSigning::load)
 }
 
+val uiPreview = providers.gradleProperty("dart-defines").orNull
+    ?.split(",")
+    ?.any { String(Base64.getDecoder().decode(it), Charsets.UTF_8) == "REVOLVIX_UI_PREVIEW=true" } == true
+
 android {
     namespace = "com.revolvix.music"
     compileSdk = flutter.compileSdkVersion
@@ -23,7 +28,9 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.revolvix.music"
+        applicationId = if (uiPreview) "com.revolvix.music.preview" else "com.revolvix.music"
+        manifestPlaceholders["revolvixLabel"] = if (uiPreview) "REVOLVIX Preview" else "REVOLVIX"
+        manifestPlaceholders["revolvixAuthScheme"] = if (uiPreview) "revolvix-preview" else "revolvix"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

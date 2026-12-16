@@ -19,7 +19,9 @@ enum SearchScope {
   offline('Offline'),
   cloud('Cloud'),
   opensubsonic('Server'),
-  catalog('Online catalog');
+  catalog('Online catalog'),
+  jiosaavn('JioSaavn'),
+  youtube('YouTube');
 
   const SearchScope(this.label);
   final String label;
@@ -32,6 +34,7 @@ class OnlineSearchController extends ChangeNotifier {
     ItunesPreviewProvider? itunes,
     MusicBrainzProvider? musicBrainz,
     YouTubeProvider? youtube,
+    JioSaavnMetadataProvider? jiosaavn,
     OpenSubsonicStore? serverStore,
     OpenSubsonicProvider Function(OpenSubsonicConfig config)?
     openSubsonicBuilder,
@@ -40,14 +43,17 @@ class OnlineSearchController extends ChangeNotifier {
        _itunes = itunes ?? ItunesPreviewProvider(),
        _musicBrainz = musicBrainz ?? MusicBrainzProvider(),
        _youtube = youtube ?? YouTubeProvider(),
+       _jiosaavn = jiosaavn ?? JioSaavnMetadataProvider(),
        _serverStore = serverStore ?? OpenSubsonicStore(),
        _openSubsonicBuilder =
            openSubsonicBuilder ?? ((config) => OpenSubsonicProvider(config));
 
-  final JioSaavnMetadataProvider? _jiosaavn =
-      const bool.fromEnvironment('ENABLE_JIOSAAVN_METADATA')
-      ? JioSaavnMetadataProvider()
-      : null;
+  Future<Map<String, List<SaavnCollection>>> browseHome() =>
+      _jiosaavn.browseHome();
+  Future<List<CatalogItem>> collectionTracks(SaavnCollection collection) =>
+      _jiosaavn.collectionTracks(collection);
+
+  final JioSaavnMetadataProvider _jiosaavn;
   final AudiusProvider _audius;
   final InternetArchiveProvider _internetArchive;
   final ItunesPreviewProvider _itunes;
@@ -200,6 +206,7 @@ class OnlineSearchController extends ChangeNotifier {
   Future<void> searchOnline(
     String query, {
     SearchScope scope = SearchScope.all,
+    CatalogItem? recording,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
@@ -219,11 +226,13 @@ class OnlineSearchController extends ChangeNotifier {
     notifyListeners();
 
     final providers = <MetadataSearchProvider>[
+      if (scope == SearchScope.youtube) _youtube,
+      if (scope == SearchScope.jiosaavn) _jiosaavn,
       if ((scope == SearchScope.all || scope == SearchScope.opensubsonic) &&
           _openSubsonic != null)
         _openSubsonic!,
       if (scope == SearchScope.all || scope == SearchScope.catalog) ...[
-        ?_jiosaavn,
+        _jiosaavn,
         _youtube,
         _audius,
         _internetArchive,
@@ -245,6 +254,20 @@ class OnlineSearchController extends ChangeNotifier {
     final errors = <String>[];
     final attributions = <String>{};
 
+    List<CatalogItem> rankResults() {
+      final ranked = _rankAndDedupe(trimmed, effectiveQuery, merged);
+      if (recording == null || scope != SearchScope.youtube) return ranked;
+      final exact = ranked
+          .where(
+            (candidate) =>
+                candidate.duration != null &&
+                recording.duration != null &&
+                sameCatalogRecording(recording, candidate),
+          )
+          .toList();
+      return exact.isEmpty ? ranked : exact;
+    }
+
     Future<void> runBatch(String term) async {
       await Future.wait(
         providers.map((provider) async {
@@ -252,8 +275,9 @@ class OnlineSearchController extends ChangeNotifier {
           try {
             result = await provider
                 .search(term)
-                .timeout(const Duration(seconds: 8));
+                .timeout(Duration(seconds: provider == _youtube ? 28 : 12));
           } on Exception {
+            errors.add("${provider.source.label} search failed. Try again.");
             return;
           }
           if (_disposed || generation != _generation) return;
@@ -262,7 +286,7 @@ class OnlineSearchController extends ChangeNotifier {
           if (result.attribution != null && result.items.isNotEmpty) {
             attributions.add(result.attribution!);
           }
-          _onlineItems = _rankAndDedupe(trimmed, effectiveQuery, merged);
+          _onlineItems = rankResults();
           notifyListeners();
         }),
       );
@@ -296,7 +320,7 @@ class OnlineSearchController extends ChangeNotifier {
       }
     }
 
-    final ranked = _rankAndDedupe(trimmed, effectiveQuery, merged);
+    final ranked = rankResults();
     _onlineItems = ranked;
     _onlineError = ranked.isEmpty && errors.isNotEmpty ? errors.first : null;
     _attribution = attributions.isEmpty ? null : attributions.join(' · ');
@@ -385,10 +409,13 @@ class OnlineSearchController extends ChangeNotifier {
     String title,
     String artist,
   ) async {
-    if (key.startsWith('youtube:')) {
+    if (key.startsWith('youtube:') || key.startsWith('jiosaavn:')) {
       return CatalogItem(
-        source: ProviderSource.youtube,
-        externalId: key.substring(8),
+        source: key.startsWith('youtube:')
+            ? ProviderSource.youtube
+            : ProviderSource.jiosaavn,
+        downloadable: true,
+        externalId: key.substring(key.indexOf(':') + 1),
         title: title,
         artist: artist,
         streamable: true,
@@ -422,7 +449,7 @@ class OnlineSearchController extends ChangeNotifier {
     if (!item.streamable && item.artist.trim().isNotEmpty) {
       final sources = <MetadataSearchProvider>[
         ?_openSubsonic,
-        if (_jiosaavn?.enablePlayback == true) _jiosaavn!,
+        _jiosaavn,
         _youtube,
         _audius,
         _internetArchive,
@@ -469,8 +496,7 @@ class OnlineSearchController extends ChangeNotifier {
       ProviderSource.internetArchive => _internetArchive.resolvePlayback(item),
       ProviderSource.itunes => _itunes.resolvePlayback(item),
       ProviderSource.youtube => _youtube.resolvePlayback(item),
-      ProviderSource.jiosaavn when _jiosaavn != null =>
-        _jiosaavn.resolvePlayback(item),
+      ProviderSource.jiosaavn => _jiosaavn.resolvePlayback(item),
       _ => Future.value(
         const ResolvedPlayback(
           unavailableReason: 'Import this recording or find it on a connected music server to play it.',
@@ -487,6 +513,7 @@ class OnlineSearchController extends ChangeNotifier {
       ProviderSource.opensubsonic => _openSubsonic,
       ProviderSource.internetArchive => _internetArchive,
       ProviderSource.youtube => _youtube,
+      ProviderSource.jiosaavn => _jiosaavn,
       _ => null,
     };
     if (downloader == null || _downloading.contains(item.key)) return null;

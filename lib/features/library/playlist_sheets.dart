@@ -153,6 +153,7 @@ Future<void> showTrackActionsSheet(
   required bool isLiked,
   required VoidCallback onToggleLike,
   VoidCallback? onOpenLyrics,
+  VoidCallback? onPlay,
   VoidCallback? onLibraryChanged,
   void Function(String message)? onNotice,
   String? playlistId,
@@ -162,9 +163,10 @@ Future<void> showTrackActionsSheet(
     context: context,
     useSafeArea: true,
 
+    isScrollControlled: true,
     builder: (sheetContext) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: ListView(
+        shrinkWrap: true,
         children: [
           ListTile(
             leading: TrackArtwork(size: 46, path: track.coverPath, radius: 10),
@@ -192,7 +194,11 @@ Future<void> showTrackActionsSheet(
             title: const Text('Play now'),
             onTap: () {
               Navigator.pop(sheetContext);
-              playback.playTracks(queueContext, indexInContext);
+              if (onPlay != null) {
+                onPlay();
+              } else {
+                playback.playTracks(queueContext, indexInContext);
+              }
             },
           ),
           ListTile(

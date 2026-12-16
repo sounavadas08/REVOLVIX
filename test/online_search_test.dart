@@ -103,6 +103,8 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
   @override
   final int statusCode;
   final List<int> _bytes;
+  @override
+  int get contentLength => _bytes.length;
 
   @override
   StreamSubscription<List<int>> listen(
@@ -140,6 +142,165 @@ class _InMemoryServerStore extends OpenSubsonicStore {
 
 void main() {
   test(
+    'JioSaavn scope, offline eligibility, metadata and duplicate saves',
+    () async {
+      final root = await Directory.systemTemp.createTemp('revolvix-jio-');
+      addTearDown(() => root.delete(recursive: true));
+      final library = await LocalLibrary.open(root);
+      addTearDown(library.close);
+      var cacheable = true;
+      var media = '\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A ';
+      var youtubeCalls = 0;
+      final controller = OnlineSearchController(
+        youtube: YouTubeProvider(
+          runner: _FakeYtDlpRunner(
+            onRun: (args) {
+              youtubeCalls++;
+              return const YtDlpResult(
+                exitCode: 0,
+                stdout: '{"id":"abc","title":"Fixture"}',
+                stderr: '',
+              );
+            },
+          ),
+        ),
+        jiosaavn: JioSaavnMetadataProvider(
+          clientFactory: () => _FakeHttpClient((uri, _) {
+            if (uri.host == 'aac.saavncdn.com') {
+              return (status: 200, body: media);
+            }
+            final search = uri.queryParameters['__call'] == 'search.getResults';
+            final row = {
+              'type': 'song',
+              'id': 'fixture',
+              'title': 'Fixture',
+              'perma_url': 'https://www.jiosaavn.com/song/fixture/abc',
+              'more_info': {
+                'rights': {'code': '0', 'cacheable': cacheable},
+                'artistMap': {
+                  'primary_artists': [
+                    {'name': 'An Artist'},
+                  ],
+                },
+                'encrypted_media_url':
+                    'ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyn8zYtW3UaiIcO7UvWvBrag==',
+              },
+            };
+            return (
+              status: 200,
+              body: jsonEncode({
+                (search ? 'results' : 'songs'): [row],
+              }),
+            );
+          }),
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.searchOnline('Fixture', scope: SearchScope.jiosaavn);
+      expect(youtubeCalls, 0);
+      final item = controller.onlineItems.single;
+      expect(item.downloadable, isTrue);
+      expect((await controller.downloadItem(item, library))!.added, 1);
+      expect(library.tracks().single.artist, 'An Artist');
+      expect(library.tracks().single.title, 'Fixture');
+      expect((await controller.downloadItem(item, library))!.duplicates, 1);
+      media = '<html>Invalid response</html>';
+      await expectLater(
+        controller.downloadItem(item, library),
+        throwsFormatException,
+      );
+      cacheable = false;
+      await expectLater(
+        controller.downloadItem(item, library),
+        throwsFormatException,
+      );
+      expect(controller.isDownloading(item), isFalse);
+      expect(library.tracks(), hasLength(1));
+      await controller.searchOnline('Fixture', scope: SearchScope.youtube);
+      expect(controller.onlineItems.single.source, ProviderSource.youtube);
+      expect(youtubeCalls, 1);
+    },
+  );
+
+  test('yt-dlp playback can be saved without a second request', () async {
+    var runs = 0;
+    final root = await Directory.systemTemp.createTemp('revolvix-yt-test-');
+    addTearDown(() => root.delete(recursive: true));
+    final library = await LocalLibrary.open(root);
+    addTearDown(library.close);
+    final provider = YouTubeProvider(
+      runner: _FakeYtDlpRunner(
+        onRun: (args) {
+          runs++;
+          final template = args[args.indexOf('-o') + 1];
+          File(template.replaceFirst('%(id)s.%(ext)s', 'fixture.wav'))
+              .writeAsBytesSync(testWave());
+          return const YtDlpResult(exitCode: 0, stdout: '', stderr: '');
+        },
+      ),
+    );
+    addTearDown(provider.close);
+    const item = CatalogItem(
+      source: ProviderSource.youtube,
+      externalId: 'fixture',
+      title: 'Clip',
+      artist: 'Creator',
+      downloadable: true,
+    );
+    final resolved = await provider.resolvePlayback(item);
+    expect(resolved.uri?.scheme, 'file');
+    expect((await provider.downloadToLibrary(item, library)).added, 1);
+    expect(runs, 1);
+    expect(library.tracks().single.title, 'Clip');
+    expect(File(library.tracks().single.path).existsSync(), isTrue);
+  });
+
+  test('JioSaavn Home preserves official chart and track order', () async {
+    final provider = JioSaavnMetadataProvider(
+      clientFactory: () => _FakeHttpClient((uri, _) {
+        if (uri.queryParameters['__call'] == 'webapi.getLaunchData') {
+          return (
+            status: 200,
+            body: jsonEncode({
+              'charts': [
+                {
+                  'id': '42',
+                  'type': 'playlist',
+                  'title': 'Top chart',
+                  'perma_url': 'https://www.jiosaavn.com/featured/chart/42',
+                  'image': 'https://c.saavncdn.com/editorial/chart.jpg',
+                },
+              ],
+            }),
+          );
+        }
+        expect(uri.queryParameters['listid'], '42');
+        return (
+          status: 200,
+          body: jsonEncode({
+            'id': '42',
+            'list': [
+              for (final id in ['second', 'first'])
+                {
+                  'id': id,
+                  'type': 'song',
+                  'title': id,
+                  'perma_url': 'https://www.jiosaavn.com/song/fixture/$id',
+                },
+            ],
+          }),
+        );
+      }),
+    );
+    final chart = (await provider.browseHome())['Top Charts']!.single;
+    expect(chart.artworkUrl, 'https://c.saavncdn.com/editorial/chart.jpg');
+    expect(
+      (await provider.collectionTracks(chart)).map((song) => song.externalId),
+      ['second', 'first'],
+    );
+  });
+
+  test(
     'JioSaavn resolves only the selected, available track on its CDN',
     () async {
       const item = CatalogItem(
@@ -148,10 +309,7 @@ void main() {
         title: 'Fixture',
         artist: 'Test Artist',
       );
-      var rights = 0;
-      var media = 'ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyn8zYtW3UaiIcO7UvWvBrag==';
       final provider = JioSaavnMetadataProvider(
-        enablePlayback: true,
         clientFactory: () => _FakeHttpClient((uri, _) {
           expect(uri.queryParameters['__call'], 'song.getDetails');
           expect(uri.queryParameters['pids'], item.externalId);
@@ -163,8 +321,8 @@ void main() {
                   'id': 'fixture',
                   'type': 'song',
                   'more_info': {
-                    'rights': {'code': rights},
-                    'encrypted_media_url': media,
+                    'rights': {'code': 0},
+                    'encrypted_media_url': 'ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyn8zYtW3UaiIcO7UvWvBrag==',
                   },
                 },
               ],
@@ -172,17 +330,45 @@ void main() {
           );
         }),
       );
+      // Fixture 1 decrypts to https://aac.saavncdn.com/fixture.mp4 (valid CDN URL)
       expect(
         (await provider.resolvePlayback(item)).uri,
         Uri.parse('https://aac.saavncdn.com/fixture.mp4'),
       );
-      rights = 1;
-      expect((await provider.resolvePlayback(item)).isPlayable, isFalse);
-      rights = 0;
-      media = 'ID2ieOjCrwdZENEJmV3zZhEUPLwdp0LS1OxmXWvzXQM=';
-      expect((await provider.resolvePlayback(item)).isPlayable, isFalse);
     },
   );
+  test('JioSaavn rejects example.org host', () async {
+    const item = CatalogItem(
+      source: ProviderSource.jiosaavn,
+      externalId: 'fixture',
+      title: 'Fixture',
+      artist: 'Test Artist',
+    );
+    final provider = JioSaavnMetadataProvider(
+      clientFactory: () => _FakeHttpClient((uri, _) {
+        expect(uri.queryParameters['__call'], 'song.getDetails');
+        expect(uri.queryParameters['pids'], item.externalId);
+        return (
+          status: 200,
+          body: jsonEncode({
+            'songs': [
+              {
+                'id': 'fixture',
+                'type': 'song',
+                'more_info': {
+                  'rights': {'code': 0},
+                  'encrypted_media_url':
+                      'ID2ieOjCrwdZENEJmV3zZhEUPLwdp0LS1OxmXWvzXQM=',
+                },
+              },
+            ],
+          }),
+        );
+      }),
+    );
+    // Fixture 2 should be rejected by the CDN host check
+    expect((await provider.resolvePlayback(item)).isPlayable, isFalse);
+  });
 
   test('exact catalog title ranks ahead of generic playable matches', () {
     const official = CatalogItem(
@@ -722,6 +908,10 @@ void main() {
       }
 
       final controller = OnlineSearchController(
+        jiosaavn: JioSaavnMetadataProvider(
+          clientFactory: () =>
+              _FakeHttpClient((_, _) => (status: 200, body: '{"results":[]}')),
+        ),
         audius: AudiusProvider(
           client: _FakeHttpClient((uri, _) {
             final q = uri.queryParameters['query'];

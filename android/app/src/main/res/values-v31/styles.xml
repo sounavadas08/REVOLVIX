@@ -3,6 +3,6 @@
     <style name="LaunchTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/revolvix_canvas</item>
         <item name="android:windowSplashScreenBackground">@color/revolvix_canvas</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_orb</item>
     </style>
 </resources>

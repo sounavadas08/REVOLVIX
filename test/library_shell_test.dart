@@ -8,9 +8,11 @@ import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:revolvix/app/library_shell.dart';
 import 'package:revolvix/design_system/liquid_glass.dart';
+import 'package:revolvix/design_system/music_components.dart';
 import 'package:revolvix/features/library/local_library.dart';
 import 'package:revolvix/features/playback/playback_controller.dart';
 import 'package:revolvix/features/playback/player_view.dart';
+import 'package:revolvix/features/providers/provider_contracts.dart';
 
 import 'local_library_test.dart' show testWave;
 
@@ -77,6 +79,19 @@ class _FakeAudioPlayer implements AudioPlayer {
   bool get hasPrevious => (_currentIndex ?? 0) > 0;
   @override
   bool get hasNext => (_currentIndex ?? 0) + 1 < _sourceCount;
+
+  @override
+  Future<Duration?> setAudioSource(
+    AudioSource audioSource, {
+    bool preload = true,
+    int? initialIndex,
+    Duration? initialPosition,
+  }) => setAudioSources(
+    [audioSource],
+    preload: preload,
+    initialIndex: initialIndex,
+    initialPosition: initialPosition,
+  );
 
   @override
   Future<Duration?> setAudioSources(
@@ -231,7 +246,14 @@ void main() {
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     final toggle = find.text('Dark mode');
-    await tester.ensureVisible(toggle);
+    await tester.scrollUntilVisible(
+      toggle,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    // The glass dock overlays the end of the scrollable viewport.
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .5);
+    await tester.pumpAndSettle();
     for (final expected in [const Color(0xfffff7e5), canvasColor]) {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
@@ -263,8 +285,9 @@ void main() {
         home: LibraryShell(library: library, playback: playback),
       ),
     );
-    expect(find.text('Quick picks'), findsOneWidget);
+    expect(find.text('Quick Picks'), findsOneWidget);
     expect(find.text('Studio take'), findsOneWidget);
+    await tester.ensureVisible(find.text('Liked'));
     await tester.tap(find.text('Liked'));
     await tester.pumpAndSettle();
     expect(find.text('Tracks you like appear here.'), findsOneWidget);
@@ -280,6 +303,9 @@ void main() {
     expect(find.text('Studio take'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.search_rounded));
     await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Offline'));
     await tester.tap(find.text('Offline'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'studio');
@@ -294,7 +320,11 @@ void main() {
     expect(find.text('Recent searches'), findsOneWidget);
     await tester.tap(find.text('studio'));
     await tester.pumpAndSettle();
-    await tester.tap(find.bySemanticsLabel('Liked songs'));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.home_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Liked Songs'));
     await tester.pumpAndSettle();
     expect(find.text('Studio take'), findsOneWidget);
     expect(find.byTooltip('Remove from liked songs'), findsOneWidget);
@@ -360,14 +390,43 @@ void main() {
     expect(find.byTooltip('Playback queue'), findsOneWidget);
     expect(find.byTooltip('Audio controls'), findsOneWidget);
 
+    await tester.tap(find.byTooltip('Track options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Options'), findsOneWidget);
+    expect(find.text('Sleep Timer'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Playback queue'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(QueueSheet),
+        matching: find.text('Amber'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Next Up'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close queue'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Lyrics'));
     await tester.pumpAndSettle();
     final controller = tester
         .widget<LyricView>(find.byType(LyricView))
         .controller;
+    final preset = tester.widget<LyricView>(find.byType(LyricView)).preset!;
+    expect(preset.textAlign, TextAlign.center);
+    expect(preset.layoutMode, LyricLayoutMode.fixed);
+    expect(preset.lineTransition.legacyScale, isFalse);
     expect(controller.activeLine?.text.trim(), 'Amber glow');
     await playback.seek(const Duration(seconds: 3));
     await tester.pumpAndSettle();
+    expect(controller.activeLine?.text.trim(), 'Next line');
+    expect(find.text('LRC LIB'), findsOneWidget);
+    await tester.tap(find.byTooltip('Lyrics text size'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Large'));
+    await tester.pumpAndSettle();
+    expect(library.setting('lyrics-size'), 'Large');
     expect(controller.activeLine?.text.trim(), 'Next line');
   });
 
@@ -405,13 +464,191 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       await tester.pumpAndSettle();
+      expect(find.text('Now Playing'), findsOneWidget);
+      await tester.tap(find.byTooltip('Minimize Now Playing'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Library'), findsOneWidget);
       await tester.tap(find.byType(PlaybackDock));
       await tester.pumpAndSettle();
-
       expect(find.text('Now Playing'), findsOneWidget);
       await tester.tap(find.byTooltip('Like song'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Remove from liked songs'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Guest likes store catalog metadata and the dock survives focused search',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 905);
+      addTearDown(tester.view.reset);
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('revolvix-guest-like-'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      final library = (await tester.runAsync(() => LocalLibrary.open(root)))!;
+      addTearDown(library.close);
+      final playback = PlaybackController(library, player: _FakeAudioPlayer());
+      addTearDown(playback.dispose);
+      const item = CatalogItem(
+        source: ProviderSource.jiosaavn,
+        externalId: 'abc',
+        title: 'Daylight',
+        artist: 'Leo',
+        streamUrl: 'https://example.invalid/temporary',
+        streamable: true,
+      );
+      await tester.runAsync(
+        () => playback.playCatalogItem(
+          item,
+          ResolvedPlayback(uri: Uri.parse(item.streamUrl!)),
+          autoplay: false,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LibraryShell(library: library, playback: playback),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Open Now Playing'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Like song'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove from liked songs'), findsOneWidget);
+      expect(library.setting('catalog-likes:guest'), contains('Daylight'));
+      expect(
+        library.setting('catalog-likes:guest'),
+        isNot(contains('temporary')),
+      );
+      await tester.tap(find.bySemanticsLabel('Search'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(TextField));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await tester.pumpAndSettle();
+      expect(find.text('Your Playlists'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      expect(
+        tester.getBottomRight(find.byTooltip('Open Now Playing')).dy,
+        lessThan(565),
+      );
+      tester.view.resetViewInsets();
+      await tester.tap(find.bySemanticsLabel('Home'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Liked Songs'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(MiniPlayer),
+          matching: find.text('Daylight'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(ListTile, 'Daylight'), findsOneWidget);
+      await tester.tap(find.byTooltip('Remove from liked songs'));
+      await tester.pumpAndSettle();
+      expect(library.setting('catalog-likes:guest'), '[]');
+    },
+  );
+
+  testWidgets(
+    'The dock follows a loaded song through tabs, settings details and lyrics',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 905);
+      addTearDown(tester.view.reset);
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('revolvix-persistent-'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      final library = (await tester.runAsync(() => LocalLibrary.open(root)))!;
+      addTearDown(library.close);
+      await tester.runAsync(() async {
+        final file = File('${root.path}/Sunset.wav');
+        await file.writeAsBytes(testWave());
+        await library.importFiles([XFile(file.path)]);
+      });
+      final track = library.tracks().single;
+      library.saveLyrics(
+        track.id,
+        '[00:00.00] At sunset\n[00:03.00] Turn around',
+      );
+      final list = library.createPlaylist('Evenings');
+      library.addTrackToPlaylist(list.id, track.id);
+      final playback = PlaybackController(library, player: _FakeAudioPlayer());
+      addTearDown(playback.dispose);
+      await tester.runAsync(
+        () => playback.playTracks([track], 0, autoplay: false),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LibraryShell(
+            library: library,
+            playback: playback,
+            preview: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      void expectDock() {
+        expect(find.byType(NavBar), findsOneWidget);
+        expect(find.byType(MiniPlayer), findsOneWidget);
+      }
+
+      Future<void> tap(Finder target) async {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      expectDock();
+      await tap(find.byTooltip('Play'));
+      expect(playback.playing, isTrue);
+      await tap(find.byTooltip('Open Now Playing'));
+      expectDock();
+      await tap(find.byTooltip('Lyrics'));
+      expectDock();
+      expect(find.text('LRC LIB'), findsOneWidget);
+      await tap(find.byTooltip('Pause'));
+      expect(playback.playing, isFalse);
+      await tap(find.byTooltip('Lyrics text size'));
+      await tap(find.text('Large'));
+      expect(library.setting('lyrics-size'), 'Large');
+      await tap(find.byTooltip('Open Now Playing'));
+      expect(find.text('Now Playing'), findsOneWidget);
+      await tap(find.byTooltip('Minimize Now Playing'));
+      expectDock();
+      await tap(find.bySemanticsLabel('Profile'));
+      expectDock();
+      expect(find.byTooltip('Minimize playback controls'), findsOneWidget);
+      await tap(find.text('AutoMix'));
+      expect(library.setting('preview-automix'), 'on');
+      await tap(find.text('AutoMix Performance'));
+      expectDock();
+      await tap(find.text('Quality'));
+      expect(library.setting('preview-automix-performance'), 'Quality');
+      await tap(find.bySemanticsLabel('Library'));
+      await tester.ensureVisible(find.text('Playlists'));
+      await tester.pumpAndSettle();
+      await tap(find.text('Playlists'));
+      await tap(find.text('Evenings'));
+      expectDock();
+      await tap(find.byTooltip('More options for Sunset'));
+      await tap(find.text('Remove from this playlist'));
+      expect(library.playlistTracks(list.id), isEmpty);
+      expect(find.text('No tracks in this collection.'), findsOneWidget);
+      await tap(find.byTooltip('Minimize playback controls'));
+      expectDock();
+      await tap(find.bySemanticsLabel('Search'));
+      expectDock();
+      await tester.drag(find.text('Chill & Relax'), const Offset(0, -610));
+      await tester.pumpAndSettle();
+      await tap(find.text('Gujarati'));
+      expectDock();
+      expect(find.text('Play 1 track'), findsOneWidget);
+      await tap(find.byTooltip('Open Now Playing'));
+      expect(find.text('Now Playing'), findsOneWidget);
+      expectDock();
     },
   );
 }

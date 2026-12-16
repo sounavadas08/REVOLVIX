@@ -62,7 +62,14 @@ class ProcessYtDlpRunner implements YtDlpRunner {
         if (userProfile.isNotEmpty)
           p.join(userProfile, 'scoop', 'shims', 'yt-dlp.exe'),
         if (userProfile.isNotEmpty)
-          p.join(userProfile, 'AppData', 'Local', 'Programs', 'yt-dlp', 'yt-dlp.exe'),
+          p.join(
+            userProfile,
+            'AppData',
+            'Local',
+            'Programs',
+            'yt-dlp',
+            'yt-dlp.exe',
+          ),
         r'C:\ProgramData\chocolatey\bin\yt-dlp.exe',
       ];
     }
@@ -78,11 +85,9 @@ class ProcessYtDlpRunner implements YtDlpRunner {
     if (_resolvedExecutable != null) return _resolvedExecutable;
     for (final candidate in _candidatePaths) {
       try {
-        final result = await Process.run(
-          candidate,
-          ['--version'],
-          runInShell: Platform.isWindows,
-        ).timeout(const Duration(seconds: 5));
+        final result = await Process.run(candidate, [
+          '--version',
+        ]).timeout(const Duration(seconds: 5));
         if (result.exitCode == 0) {
           _resolvedExecutable = candidate;
           return candidate;
@@ -118,7 +123,6 @@ class ProcessYtDlpRunner implements YtDlpRunner {
         exe,
         args,
         workingDirectory: workingDirectory,
-        runInShell: Platform.isWindows,
       ).timeout(timeout ?? _defaultTimeout);
 
       return YtDlpResult(
@@ -178,11 +182,14 @@ class AndroidMethodChannelYtDlpRunner implements YtDlpRunner {
       );
     }
     try {
-      final Map<dynamic, dynamic> result = await _channel.invokeMethod('execute', {
-        'args': args,
-        'workingDirectory': workingDirectory,
-        'timeoutMs': timeout?.inMilliseconds ?? 45000,
-      });
+      final Map<dynamic, dynamic> result = await _channel.invokeMethod(
+        'execute',
+        {
+          'args': args,
+          'workingDirectory': workingDirectory,
+          'timeoutMs': timeout?.inMilliseconds ?? 45000,
+        },
+      );
       return YtDlpResult(
         exitCode: result['exitCode'] as int,
         stdout: result['stdout'] as String,
@@ -208,8 +215,7 @@ YtDlpRunner defaultYtDlpRunner() {
 class YouTubeProvider
     implements MetadataSearchProvider, PlaybackResolver, MediaDownloader {
   YouTubeProvider({YtDlpRunner? runner})
-      : _runner = runner ?? defaultYtDlpRunner();
-
+    : _runner = runner ?? defaultYtDlpRunner();
 
   final YtDlpRunner _runner;
 
@@ -248,7 +254,7 @@ class YouTubeProvider
       return SearchResults(
         source: source,
         items: const [],
-        error: 'YouTube search failed: ${result.stderr.trim()}',
+        error: 'YouTube search unavailable. Please try again.',
       );
     }
 
@@ -266,12 +272,10 @@ class YouTubeProvider
         if (id == null || id.isEmpty || title.isEmpty) continue;
 
         // Flatten uploader / channel into artist
-        final artist = (data['uploader'] ??
-                data['channel'] ??
-                data['artist'] ??
-                '')
-            .toString()
-            .trim();
+        final artist =
+            (data['uploader'] ?? data['channel'] ?? data['artist'] ?? '')
+                .toString()
+                .trim();
 
         // Extract duration
         final durationSec = (data['duration'] is num)
@@ -330,15 +334,18 @@ class YouTubeProvider
     if (Platform.isAndroid) {
       try {
         const channel = MethodChannel('revolvix/youtube_resolver');
-        final Map<dynamic, dynamic>? res = await channel.invokeMethod('resolve', {
-          'videoId': item.externalId,
-        });
+        final Map<dynamic, dynamic>? res = await channel.invokeMethod(
+          'resolve',
+          {'videoId': item.externalId},
+        );
         if (res != null && res['url'] != null) {
           final url = res['url'] as String;
           final userAgent = res['userAgent'] as String? ?? '';
           return ResolvedPlayback(
             uri: Uri.parse(url),
-            headers: userAgent.isNotEmpty ? {'User-Agent': userAgent} : const {},
+            headers: userAgent.isNotEmpty
+                ? {'User-Agent': userAgent}
+                : const {},
           );
         }
       } on Object catch (e) {
@@ -346,58 +353,73 @@ class YouTubeProvider
       }
     }
 
-    // Fallback or Desktop: use existing yt-dlp staging method
+    try {
+      final file = await _prepare(item, const Duration(seconds: 45));
+      if (_closed) {
+        await _discard(file);
+        return const ResolvedPlayback(unavailableReason: 'Player closed.');
+      }
+      _prepared[item.key] = file;
+      return ResolvedPlayback(uri: file.uri);
+    } on _AudioUnavailable catch (error) {
+      return ResolvedPlayback(
+        accessDenied: error.denied,
+        unavailableReason: error.denied
+            ? 'YouTube declined playback for this recording.'
+            : 'YouTube playback is unavailable. Try again later.',
+      );
+    } on Exception {
+      return const ResolvedPlayback(
+        unavailableReason: 'Could not prepare YouTube audio.',
+      );
+    }
+  }
+
+  final Map<String, File> _prepared = {};
+  bool _closed = false;
+
+  Future<void> _discard(File file) async {
+    try {
+      await file.parent.delete(recursive: true);
+    } on FileSystemException {
+      // The platform may still have the temporary audio file open.
+    }
+  }
+
+  Future<File> _prepare(CatalogItem item, Duration timeout) async {
+    final previous = _prepared[item.key];
+    if (previous != null && await previous.exists()) return previous;
     final videoUrl = 'https://www.youtube.com/watch?v=${item.externalId}';
     final stage = await Directory.systemTemp.createTemp('revolvix-stream-');
     try {
       final outputTemplate = p.join(stage.path, '%(id)s.%(ext)s');
-      final result = await _runner.run([
-        '-f',
-        'bestaudio/best',
-        '--extract-audio',
-        '--audio-format',
-        'm4a',
-        '--audio-quality',
-        '5',
-        '-o',
-        outputTemplate,
-        '--no-warnings',
-        videoUrl,
-      ], workingDirectory: stage.path, timeout: const Duration(seconds: 45));
+      final result = await _runner.run(
+        [
+          '-f',
+          'bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=ogg]',
+          '--no-playlist',
+          '-o',
+          outputTemplate,
+          '--no-warnings',
+          videoUrl,
+        ],
+        workingDirectory: stage.path,
+        timeout: timeout,
+      );
 
       if (!result.isSuccess) {
-        await stage.delete(recursive: true);
-        if (RegExp(r'\b403\b').hasMatch(result.stderr)) {
-          return const ResolvedPlayback(
-            accessDenied: true,
-            unavailableReason: 'YouTube declined playback for this recording.',
-          );
+        throw _AudioUnavailable(RegExp(r'\b403\b').hasMatch(result.stderr));
+      }
+      for (final file in stage.listSync().whereType<File>()) {
+        final ext = p.extension(file.path).toLowerCase().replaceFirst('.', '');
+        if (LocalLibrary.extensions.contains(ext) && await file.length() > 0) {
+          return file;
         }
-        return const ResolvedPlayback(
-          unavailableReason: 'YouTube playback is unavailable. Try again later.',
-        );
       }
-
-      final files = stage
-          .listSync()
-          .whereType<File>()
-          .where((f) {
-            final ext = p.extension(f.path).toLowerCase().replaceFirst('.', '');
-            return LocalLibrary.extensions.contains(ext);
-          })
-          .toList();
-
-      if (files.isEmpty) {
-        return const ResolvedPlayback(
-          unavailableReason: 'No streamable audio file could be prepared.',
-        );
-      }
-
-      return ResolvedPlayback(uri: files.first.uri);
-    } on Object catch (e) {
-      return ResolvedPlayback(
-        unavailableReason: 'Failed to prepare stream: $e',
-      );
+      throw const _AudioUnavailable(false);
+    } catch (_) {
+      await stage.delete(recursive: true);
+      rethrow;
     }
   }
 
@@ -406,58 +428,30 @@ class YouTubeProvider
     CatalogItem item,
     LocalLibrary library,
   ) async {
-    final videoUrl = 'https://www.youtube.com/watch?v=${item.externalId}';
-    final stage = await Directory.systemTemp.createTemp('revolvix-yt-');
+    final downloadedFile = await _prepare(item, const Duration(minutes: 4));
     try {
-      final outputTemplate = p.join(stage.path, '%(title)s.%(ext)s');
-      final result = await _runner.run([
-        '-x',
-        '--audio-format',
-        'm4a',
-        '--audio-quality',
-        '0',
-        '--embed-thumbnail',
-        '--add-metadata',
-        '-o',
-        outputTemplate,
-        '--no-warnings',
-        videoUrl,
-      ], workingDirectory: stage.path, timeout: const Duration(minutes: 4));
-
-      if (!result.isSuccess) {
-        throw FormatException(
-          'yt-dlp download failed: ${result.stderr.trim()}',
-        );
-      }
-
-      final files = stage
-          .listSync()
-          .whereType<File>()
-          .where((f) {
-            final ext = p.extension(f.path).toLowerCase().replaceFirst('.', '');
-            return LocalLibrary.extensions.contains(ext);
-          })
-          .toList();
-
-      if (files.isEmpty) {
-        throw const FormatException('No downloaded audio file found.');
-      }
-
-      final downloadedFile = files.first;
-      final fileName = p.basename(downloadedFile.path);
-      return await library.importFiles([
-        XFile(downloadedFile.path, name: fileName),
-      ]);
+      return await library.importFiles(
+        [XFile(downloadedFile.path)],
+        title: item.title,
+        artist: item.artist,
+        album: item.album,
+        duration: item.duration,
+      );
     } finally {
-      try {
-        await stage.delete(recursive: true);
-      } on Object catch (e) {
-        debugPrint('Failed to clean up YouTube staging dir: $e');
-      }
+      if (_prepared[item.key] != downloadedFile) await _discard(downloadedFile);
     }
   }
 
   void close() {
-    // No persistent network sockets held directly by provider
+    _closed = true;
+    for (final file in _prepared.values) {
+      unawaited(_discard(file));
+    }
+    _prepared.clear();
   }
+}
+
+class _AudioUnavailable implements Exception {
+  const _AudioUnavailable(this.denied);
+  final bool denied;
 }

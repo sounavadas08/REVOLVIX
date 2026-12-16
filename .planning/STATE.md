@@ -1,8 +1,16 @@
 # Project state
 
+17 December 2026. The [December 16 development release](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-16) pairs the regular Android debug APK and Windows x64 installer with SHA-256 checksums. [Release checks](phases/07-providers/01-VERIFICATION.md#release-checks-17-december-2026)
+
+16 December 2026. [Live search and offline playback](phases/07-providers/01-VERIFICATION.md#live-playback-and-offline-saves-16-december-2026) are now available in both builds. Android preview verification covered JioSaavn and YouTube playback, player downloads and reopening local M4A tracks. The rebuilt source archive passed analysis and 32 tests. Updated packages are in .final.
+
+16 December 2026. The [portrait UI](phases/04-ui-foundation/03-UI-SPEC.md) now includes a persistent glass dock, scrollable Home shelves, category search, settings routes, album details, a full player and timed lyrics with a size picker. The [visual and build checks](phases/04-ui-foundation/01-VERIFICATION.md#persistent-playback-and-lyric-transitions-16-december-2026) cover the Android 15 preview, 22 screenshots and 30 tests. Mini-player controls now follow tab changes and remain available while viewing lyrics. English and Hindi lyric transitions were checked at two text sizes. The demo is `.final/REVOLVIX-UI-Preview.apk`. The regular APK and Windows installer were rebuilt separately. The gallery is `.final/REVOLVIX-Screens.html`. The separately extracted `.final/REVOLVIX-Flutter.zip` passed analysis and all 30 tests.
+
+Home now loads live JioSaavn Trending Now, Top Charts, New Releases and Editorial Playlists shelves. Public playlist and album cards open their ordered track lists inside REVOLVIX. See [Home verification](phases/04-ui-foundation/01-VERIFICATION.md).
+
 Exact title search now preserves the leading JioSaavn catalog match over generic streamable matches. Apple Music catalog results with a verified first-party URL offer an external action. SpotAPI was reviewed and remains outside the preview pending the Spotify integration approval.
 
-Home now groups curated selections and library tracks by genre. Profile exposes listening history and the mobile dock uses individual floating buttons. Search publishes ranked results as catalogs respond. The JioSaavn provider stays gated off by default; `--dart-define=ENABLE_JIOSAAVN_METADATA=true` enables catalog metadata and `--dart-define=ENABLE_JIOSAAVN_PLAYBACK=true` enables gated stream URL resolution (without it, song tiles open on JioSaavn).
+Home now groups curated selections and library tracks by genre. Profile exposes listening history and the mobile dock keeps navigation visible beside the artwork ring. Search publishes ranked results as catalogs respond. JioSaavn supplies catalog metadata and playable audio when the track is available. If playback fails, Find on YouTube searches for the selected title and artist. The YouTube filter also works on its own.
 
 The Windows download in `.final/REVOLVIX-Setup.exe` uses the NSIS installer built from the full Flutter Windows release directory (runner, plugin DLLs, runtime and Flutter data), and `.final/app-debug.apk` holds the debug APK per `rules.md`. See [installation verification](phases/02-native-foundation/01-VERIFICATION.md).
 
@@ -14,7 +22,7 @@ Current milestone is online accounts and the first library sync path. Build from
 
 ## Verification status
 
-The active mobile UI task is the [Obsidian UI handoff](phases/04-ui-foundation/02-UI-HANDOFF.md). The portrait player, compact transport, Library views (Songs/Albums/Artists/Playlists), and synced LRC/plain lyrics sheet have initial implementations with light/dark theme support. Resume by capturing Home → compact transport → Now Playing → Lyrics with embedded artwork in both themes. The December 15 account compile issues are resolved.
+The active mobile UI task is the [Obsidian UI handoff](phases/04-ui-foundation/02-UI-HANDOFF.md). The portrait player, compact transport, Library views (Songs/Albums/Artists/Playlists), and synced LRC/plain lyrics sheet have initial implementations with light/dark theme support. The dark preview has been captured with embedded artwork. Light-theme visual comparison and a physical phone check remain open. The December 15 account compile issues are resolved.
 
 The app now has black/green and cream/green themes controlled by a persistent Dark mode switch in Settings → Appearance. The UI handoff includes the palette values, theme source and restart checks.
 

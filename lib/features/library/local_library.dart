@@ -100,7 +100,8 @@ class LocalLibrary {
       db.execute('PRAGMA foreign_keys = ON');
       db.execute('PRAGMA busy_timeout = 3000');
       db.execute('PRAGMA journal_mode = WAL');
-      final version = db.select('PRAGMA user_version').single.values.single as int;
+      final version =
+          db.select('PRAGMA user_version').single.values.single as int;
       if (version == 0) {
         db.execute('''
           BEGIN IMMEDIATE;
@@ -298,16 +299,18 @@ class LocalLibrary {
       GROUP BY p.id
       ORDER BY p.created_at DESC, p.name COLLATE NOCASE
     ''');
-    return rows.map((row) {
-      final cover = row['cover'] as String?;
-      return LocalPlaylist(
-        id: row['id'] as String,
-        name: row['name'] as String,
-        trackCount: row['track_count'] as int,
-        coverPath: cover == null ? null : p.join(root.path, 'audio', cover),
-        createdAt: row['created_at'] as int,
-      );
-    }).toList(growable: false);
+    return rows
+        .map((row) {
+          final cover = row['cover'] as String?;
+          return LocalPlaylist(
+            id: row['id'] as String,
+            name: row['name'] as String,
+            trackCount: row['track_count'] as int,
+            coverPath: cover == null ? null : p.join(root.path, 'audio', cover),
+            createdAt: row['created_at'] as int,
+          );
+        })
+        .toList(growable: false);
   }
 
   LocalPlaylist createPlaylist(String name) {
@@ -452,14 +455,27 @@ class LocalLibrary {
     [key, value],
   );
 
-  Future<ImportResult> importFiles(Iterable<XFile> files) async {
+  Future<ImportResult> importFiles(
+    Iterable<XFile> files, {
+    String? title,
+    String? artist,
+    String? album,
+    Duration? duration,
+  }) async {
     final audioDirectory = await Directory(p.join(root.path, 'audio')).create();
     var added = 0;
     var duplicates = 0;
     var failed = 0;
     for (final source in files) {
       try {
-        if (await _importFile(source, audioDirectory)) {
+        if (await _importFile(
+          source,
+          audioDirectory,
+          title,
+          artist,
+          album,
+          duration,
+        )) {
           added++;
         } else {
           duplicates++;
@@ -471,7 +487,14 @@ class LocalLibrary {
     return (added: added, duplicates: duplicates, failed: failed);
   }
 
-  Future<bool> _importFile(XFile source, Directory directory) async {
+  Future<bool> _importFile(
+    XFile source,
+    Directory directory,
+    String? title,
+    String? artist,
+    String? album,
+    Duration? duration,
+  ) async {
     final extension = p
         .extension(source.name)
         .toLowerCase()
@@ -527,12 +550,14 @@ class LocalLibrary {
           ''',
           [
             id,
-            _tag(tags?.title) ?? p.basenameWithoutExtension(source.name),
-            _tag(tags?.artist) ?? '',
-            _tag(tags?.album) ?? '',
+            _tag(tags?.title) ??
+                _tag(title) ??
+                p.basenameWithoutExtension(source.name),
+            _tag(tags?.artist) ?? _tag(artist) ?? '',
+            _tag(tags?.album) ?? _tag(album) ?? '',
             installedName,
             coverName,
-            tags?.duration?.inMilliseconds,
+            (tags?.duration ?? duration)?.inMilliseconds,
             DateTime.now().millisecondsSinceEpoch,
           ],
         );

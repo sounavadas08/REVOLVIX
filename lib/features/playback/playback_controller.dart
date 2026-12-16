@@ -11,7 +11,8 @@ import '../online/sync_models.dart';
 
 class PlaybackController extends ChangeNotifier {
   PlaybackController(this.library, {AudioPlayer? player})
-    : player = player ?? AudioPlayer() {
+    // Send headers through the native player, avoiding a cleartext loopback proxy on Android.
+    : player = player ?? AudioPlayer(useProxyForRequestHeaders: false) {
     _subscriptions = [
       this.player.playerStateStream.listen((state) {
         if (state.playing && !_busy) _restoring = false;

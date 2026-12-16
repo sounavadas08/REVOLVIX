@@ -6,9 +6,65 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../design_system/liquid_glass.dart';
+import '../../design_system/music_theme.dart';
 import '../library/local_library.dart';
 import '../playback/playback_controller.dart';
 import 'lyrics_service.dart';
+
+class LyricsView extends StatelessWidget {
+  const LyricsView({
+    super.key,
+    required this.library,
+    required this.playback,
+    required this.effects,
+    required this.reduced,
+    this.preview = false,
+    this.bottomDock,
+  });
+
+  final LocalLibrary library;
+  final PlaybackController playback;
+  final bool effects;
+  final bool reduced;
+  final bool preview;
+  final Widget? bottomDock;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Stack(
+      fit: StackFit.expand,
+      children: [
+        ListenableBuilder(
+          listenable: playback,
+          builder: (_, _) => AmbientArtworkBackground(
+            artworkPath: playback.activeCoverPath,
+            artworkUrl: playback.activeCoverUrl,
+            effects: effects && library.setting('live-background') != 'off',
+            reduceMotion: reduced,
+            immersive: true,
+          ),
+        ),
+        SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: LyricsPanel(
+                  library: library,
+                  playback: playback,
+                  fullscreen: true,
+                  effects: effects,
+                  preview: preview,
+                  reduced: reduced,
+                ),
+              ),
+              ?bottomDock,
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
 /// Modal or embedded synchronized lyrics reader and editor.
 class LyricsPanel extends StatefulWidget {
@@ -17,11 +73,19 @@ class LyricsPanel extends StatefulWidget {
     required this.library,
     required this.playback,
     this.embedded = false,
+    this.fullscreen = false,
+    this.effects = true,
+    this.reduced = false,
+    this.preview = false,
   });
 
   final LocalLibrary library;
   final PlaybackController playback;
   final bool embedded;
+  final bool fullscreen;
+  final bool effects;
+  final bool reduced;
+  final bool preview;
 
   @override
   State<LyricsPanel> createState() => _LyricsPanelState();
@@ -33,6 +97,25 @@ class _LyricsPanelState extends State<LyricsPanel> {
   TrackLyrics? _lyrics;
   bool _loading = true;
   String? _loadedTrackId;
+  String _source = 'Automatic';
+  bool _translated = false;
+  static const _sizes = {
+    'Small': 0.84,
+    'Medium': 1.0,
+    'Large': 1.18,
+    'Extra large': 1.36,
+  };
+  late String _size = widget.library.setting('lyrics-size') ?? 'Medium';
+  double get _scale => widget.fullscreen ? _sizes[_size] ?? 1 : 1;
+
+  static const _previewTranslation = [
+    'सड़क के ऊपर एक रोशनी',
+    'शहर की रेखा नीले रंग में झुकती है',
+    'खिड़कियाँ एक-एक कर चमकती हैं',
+    'हम सुबह तक चलते रहते हैं',
+    'हर रंग को अपनी जगह मिलती है',
+    'यहाँ कुछ भी थमा नहीं है',
+  ];
 
   late final LyricController _lyricController;
 
@@ -40,6 +123,11 @@ class _LyricsPanelState extends State<LyricsPanel> {
   void initState() {
     super.initState();
     _lyricController = LyricController();
+    _translated = widget.library.setting('preview-translation') == 'Hindi';
+    if (widget.preview &&
+        widget.library.setting('preview-lyrics-source') == 'Local') {
+      _source = 'Local';
+    }
     widget.playback.addListener(_onTrackChanged);
     _load();
   }
@@ -69,6 +157,11 @@ class _LyricsPanelState extends State<LyricsPanel> {
     }
   }
 
+  bool _canTranslate(TrackLyrics? lyrics) =>
+      widget.preview &&
+      lyrics?.lines.length == _previewTranslation.length &&
+      lyrics?.lines.firstOrNull?.text == 'A light above the avenue';
+
   Future<void> _load() async {
     final playback = widget.playback;
     final activeId = playback.activeId;
@@ -82,13 +175,17 @@ class _LyricsPanelState extends State<LyricsPanel> {
     });
     TrackLyrics? loaded;
     try {
-      loaded = await loadLyricsForTrack(
-        library: widget.library,
-        localTrack: playback.current,
-        activeId: activeId,
-      );
+      if (_source != 'LRCLIB') {
+        loaded = await loadLyricsForTrack(
+          library: widget.library,
+          localTrack: playback.current,
+          activeId: activeId,
+        );
+      }
       if (loaded == null &&
-          playback.remoteCurrent != null &&
+          (_source == 'LRCLIB' ||
+              (_source == 'Automatic' && playback.remoteCurrent != null)) &&
+          !widget.preview &&
           mounted &&
           request == _request) {
         loaded = await lookupTimedLyrics(
@@ -104,7 +201,21 @@ class _LyricsPanelState extends State<LyricsPanel> {
       return;
     }
     if (loaded != null && loaded.isSynced) {
-      _lyricController.load(loaded.toRawText());
+      final useTranslation = _translated && _canTranslate(loaded);
+      final document = useTranslation
+          ? TrackLyrics(
+              lines: [
+                for (var i = 0; i < loaded.lines.length; i++)
+                  LyricsLine(
+                    timestamp: loaded.lines[i].timestamp,
+                    text: _previewTranslation[i],
+                  ),
+              ],
+              isSynced: true,
+              sourceLabel: loaded.sourceLabel,
+            )
+          : loaded;
+      _lyricController.load(document.toRawText());
       _lyricController.setPosition(playback.player.position);
       _position = playback.player.positionStream.listen(
         _lyricController.setPosition,
@@ -126,7 +237,9 @@ class _LyricsPanelState extends State<LyricsPanel> {
     );
     if (file == null || !mounted) return;
     final text = await File(file.path).readAsString();
+    if (!mounted) return;
     widget.library.saveLyrics(trackId, text);
+    _source = 'Local';
     await _load();
   }
 
@@ -167,6 +280,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
     controller.dispose();
     if (saved == true && mounted) {
       widget.library.saveLyrics(trackId, raw);
+      _source = 'Local';
       await _load();
     }
   }
@@ -176,7 +290,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
     final lyrics = _lyrics;
     if (lyrics == null || lyrics.lines.isEmpty) {
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -228,32 +342,258 @@ class _LyricsPanelState extends State<LyricsPanel> {
         padding: const EdgeInsets.all(24),
         children: [
           for (final line in lyrics.lines)
-            Text(line.text, style: const TextStyle(fontSize: 19, height: 1.65)),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                line.text,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 20 * _scale,
+                  height: 1.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
         ],
       );
     }
+    final reduced = widget.reduced || MediaQuery.disableAnimationsOf(context);
     return LyricView(
       controller: _lyricController,
       onLineTap: (line) => widget.playback.seek(line.seekPosition),
       preset: LyricPreset(
+        activeAnchor: const LyricAnchor.fraction(.5),
+        textAlign: TextAlign.center,
+        // Measure at the largest size so a two-line lyric never scales beyond
+        // the viewport while the next one takes focus.
+        layoutMode: LyricLayoutMode.fixed,
+        lineSpacing: 11,
+        lineTransition: reduced
+            ? const LyricLineTransition.none()
+            : const LyricLineTransition.effects([LyricLineEffect.scale(.76)]),
+        edgeFade: const LyricEdgeFade.fraction(top: .22, bottom: .22),
+        distanceBlur:
+            widget.fullscreen &&
+                widget.effects &&
+                widget.library.setting('blur-lyrics') != 'off'
+            ? const LyricDistanceBlur(
+                maxSigma: 3.0,
+                sigmaPerLine: .75,
+                whenBrowsing: false,
+              )
+            : const LyricDistanceBlur(sigmaPerLine: 0),
+        countdown: const LyricCountdown(
+          dotDuration: Duration(milliseconds: 1500),
+          breathDuration: Duration(seconds: 3),
+        ),
+        scrollAnimation: reduced
+            ? const LyricScrollAnimation.none()
+            : const LyricScrollAnimation.fixed(),
         textStyle: TextStyle(
-          fontSize: 18,
+          fontSize: widget.fullscreen ? 21 * _scale : 18,
           height: 1.35,
           fontWeight: FontWeight.w600,
-          color: colors.onSurface.withValues(alpha: .64),
+          color: colors.onSurface.withValues(alpha: .53),
         ),
         activeTextStyle: TextStyle(
-          fontSize: 23,
+          fontSize:
+              widget.fullscreen &&
+                  widget.library.setting('preview-lyrics-style') != 'Classic'
+              ? 30 * _scale
+              : 23 * _scale,
           height: 1.35,
           fontWeight: FontWeight.w800,
-          color: colors.primary,
+          color: colors.onSurface,
         ),
       ),
     );
   }
 
+  void _openSourcePicker() {
+    showGlassSheet(
+      context: context,
+      effects: widget.effects,
+      reduced: widget.reduced,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: const Text('Lyrics sources', style: MusicTheme.heading),
+              subtitle: Text(_lyrics?.sourceLabel ?? 'Choose a source'),
+            ),
+            for (final source in [
+              'Automatic',
+              'Local',
+              if (!widget.preview) 'LRCLIB',
+            ])
+              ListTile(
+                title: Text(source),
+                trailing: source == _source
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () {
+                  Navigator.pop(sheet);
+                  _source = source;
+                  _load();
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.translate_rounded),
+              title: const Text('Translate lyrics'),
+              onTap: () {
+                Navigator.pop(sheet);
+                _openTranslation();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.file_open_outlined),
+              title: const Text('Load .lrc file'),
+              onTap: () {
+                Navigator.pop(sheet);
+                _importLrcFile();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_note_rounded),
+              title: const Text('Edit lyrics'),
+              onTap: () {
+                Navigator.pop(sheet);
+                _editLyricsDialog();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openTranslation() {
+    showGlassSheet(
+      context: context,
+      effects: widget.effects,
+      reduced: widget.reduced,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(
+              title: Text('Translate lyrics', style: MusicTheme.heading),
+            ),
+            if (_canTranslate(_lyrics))
+              for (final language in ['Original', 'Hindi'])
+                ListTile(
+                  title: Text(language),
+                  trailing: _translated == (language == 'Hindi')
+                      ? const Icon(Icons.check_rounded)
+                      : null,
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    _translated = language == 'Hindi';
+                    widget.library.saveSetting('preview-translation', language);
+                    _load();
+                  },
+                ),
+            if (!_canTranslate(_lyrics))
+              const ListTile(
+                title: Text('No translation available for this track.'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _chooseSize() => showGlassSheet(
+    context: context,
+    effects: widget.effects,
+    reduced: widget.reduced,
+    builder: (sheet) => SafeArea(
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          const ListTile(
+            title: Text('Lyrics text size', style: MusicTheme.heading),
+          ),
+          for (final size in _sizes.entries)
+            ListTile(
+              title: Text(
+                size.key,
+                style: TextStyle(fontSize: 18 * size.value),
+              ),
+              selected: size.key == _size,
+              trailing: size.key == _size
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () {
+                widget.library.saveSetting('lyrics-size', size.key);
+                setState(() => _size = size.key);
+                Navigator.pop(sheet);
+              },
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _fullscreen(BuildContext context) => Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(17, 12, 17, 8),
+        child: Row(
+          children: [
+            LiquidGlassButton(
+              tooltip: 'Close lyrics',
+              effects: widget.effects,
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.close_rounded),
+            ),
+            const SizedBox(width: 9),
+            LiquidGlassButton(
+              tooltip: 'Lyrics text size',
+              effects: widget.effects,
+              onPressed: _chooseSize,
+              icon: const Text(
+                'A',
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
+              ),
+            ),
+            const Spacer(),
+            TrackArtwork(
+              size: 48,
+              radius: 11,
+              path: widget.playback.activeCoverPath,
+              url: widget.playback.activeCoverUrl,
+            ),
+          ],
+        ),
+      ),
+      Expanded(child: _buildLyricWidget()),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16, top: 6),
+        child: LiquidGlassContainer(
+          effects: widget.effects,
+          radius: 24,
+          child: TextButton.icon(
+            onPressed: _openSourcePicker,
+            iconAlignment: IconAlignment.end,
+            icon: const Icon(Icons.expand_less_rounded, size: 18),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.onSurface,
+            ),
+            label: const Text(
+              'LRC LIB',
+              style: TextStyle(letterSpacing: .9, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (widget.fullscreen) return _fullscreen(context);
     final playback = widget.playback;
     final title = playback.activeTitle ?? 'Lyrics';
     final artist = playback.activeSubtitle;

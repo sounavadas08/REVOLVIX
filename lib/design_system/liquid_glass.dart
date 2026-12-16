@@ -5,9 +5,11 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
-const canvasColor = Color(0xff090a0d);
-const textColor = Color(0xfff1f4fc);
-const mutedColor = Color(0xffa5adc2);
+import 'music_theme.dart';
+
+const canvasColor = MusicTheme.canvas;
+const textColor = MusicTheme.white;
+const mutedColor = MusicTheme.muted;
 const accentColor = Color(0xff68dc92);
 const cyanColor = Color(0xff93dba7);
 const _defaultSecondary = Color(0xff625d75);
@@ -24,9 +26,7 @@ ThemeData revolvixTheme(Brightness brightness) {
         surface: dark ? canvasColor : const Color(0xfffff7e5),
         onSurface: dark ? textColor : const Color(0xff222123),
         onSurfaceVariant: dark ? mutedColor : const Color(0xff605c56),
-        surfaceContainerHigh: dark
-            ? const Color(0xff222329)
-            : const Color(0xfff0e8d4),
+        surfaceContainerHigh: dark ? MusicTheme.card : const Color(0xfff0e8d4),
       );
   return ThemeData(
     colorScheme: scheme,
@@ -39,18 +39,73 @@ Future<void> showGlassSheet({
   required WidgetBuilder builder,
   bool useSafeArea = true,
   bool isScrollControlled = false,
-}) => showModalBottomSheet<void>(
-  context: context,
-  useSafeArea: useSafeArea,
-  isScrollControlled: isScrollControlled,
-  backgroundColor: Colors.transparent,
-  barrierColor: const Color(0x32000000),
-  builder: (context) => LiquidGlassContainer(
-    radius: 28,
+  bool centered = false,
+  bool reduced = false,
+  bool effects = true,
+}) {
+  final animate = !reduced && !MediaQuery.disableAnimationsOf(context);
+  Widget panel(BuildContext context) =>
+      GlassSheet(effects: effects, child: builder(context));
+  if (centered) {
+    return showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierColor: Colors.black54,
+      transitionDuration: animate ? MusicTheme.motion : Duration.zero,
+      pageBuilder: (context, _, _) => SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: panel(context),
+            ),
+          ),
+        ),
+      ),
+      transitionBuilder: (context, animation, _, child) => FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween(
+            begin: const Offset(0, .12),
+            end: Offset.zero,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation),
+          child: child,
+        ),
+      ),
+    );
+  }
+  return showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: useSafeArea,
+    isScrollControlled: isScrollControlled,
+    backgroundColor: Colors.transparent,
+    barrierColor: Colors.black54,
+    sheetAnimationStyle: animate
+        ? const AnimationStyle(
+            duration: MusicTheme.motion,
+            reverseDuration: Duration(milliseconds: 220),
+          )
+        : AnimationStyle.noAnimation,
+    builder: panel,
+  );
+}
+
+class GlassSheet extends StatelessWidget {
+  const GlassSheet({super.key, required this.child, this.effects = true});
+
+  final Widget child;
+  final bool effects;
+
+  @override
+  Widget build(BuildContext context) => LiquidGlassContainer(
+    effects: effects,
+    radius: MusicTheme.panel,
     blurSigma: 28,
-    child: Material(type: MaterialType.transparency, child: builder(context)),
-  ),
-);
+    child: Material(type: MaterialType.transparency, child: child),
+  );
+}
 
 typedef ArtworkPalette = ({Color primary, Color secondary});
 
@@ -744,6 +799,7 @@ class TrackArtwork extends StatelessWidget {
             ? Image.file(
                 File(path!),
                 fit: BoxFit.cover,
+                gaplessPlayback: true,
                 excludeFromSemantics: true,
                 cacheWidth: cacheWidth,
                 errorBuilder: (_, _, _) => fallback,
@@ -752,6 +808,7 @@ class TrackArtwork extends StatelessWidget {
             ? Image.network(
                 url!,
                 fit: BoxFit.cover,
+                gaplessPlayback: true,
                 excludeFromSemantics: true,
                 cacheWidth: cacheWidth,
                 errorBuilder: (_, _, _) => fallback,

@@ -9,6 +9,11 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../design_system/liquid_glass.dart';
+import '../design_system/music_components.dart';
+import '../design_system/music_theme.dart';
+import 'music_settings.dart';
+import 'music_preview.dart';
+import 'music_search.dart';
 import '../features/library/library_views.dart';
 import '../features/library/local_library.dart';
 import '../features/library/playlist_sheets.dart';
@@ -22,11 +27,12 @@ import '../features/playback/playback_controller.dart';
 import '../features/playback/player_view.dart';
 import '../features/providers/media_server_page.dart';
 import '../features/providers/online_search_controller.dart';
+import '../features/providers/jiosaavn_metadata_provider.dart';
 import '../features/providers/opensubsonic_provider.dart';
 import '../features/providers/provider_contracts.dart';
 import '../features/providers/recording_matcher.dart';
 
-enum _HomeFilter { all, liked, recent, playlists }
+enum _HomeFilter { all, energize, podcasts, liked, recent, playlists }
 
 enum _Page {
   home('Home', Icons.home_outlined, Icons.home_rounded),
@@ -52,6 +58,7 @@ class LibraryShell extends StatefulWidget {
     this.onResumeHistory,
     this.accountConfigurationError = false,
     this.search,
+    this.preview = false,
   });
 
   final LocalLibrary library;
@@ -62,6 +69,7 @@ class LibraryShell extends StatefulWidget {
   final ValueChanged<bool>? onDarkModeChanged;
   final bool accountConfigurationError;
   final OnlineSearchController? search;
+  final bool preview;
 
   @override
   State<LibraryShell> createState() => _LibraryShellState();
@@ -69,6 +77,9 @@ class LibraryShell extends StatefulWidget {
 
 class _LibraryShellState extends State<LibraryShell> {
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  bool _notificationsSeen = false;
+  bool _previewSignedIn = true;
   final _libraryVersion = ValueNotifier<int>(0);
   _Page _page = _Page.home;
   SearchScope _searchScope = SearchScope.all;
@@ -78,7 +89,8 @@ class _LibraryShellState extends State<LibraryShell> {
   late bool _reduceMotion = widget.library.setting('reduce-motion') == 'on';
   late List<LocalTrack> _tracks = widget.library.tracks();
   bool _importing = false;
-  bool _showDockNavigation = false;
+  final _expandedDock = ValueNotifier(false);
+  bool _playerOpen = false;
   _HomeFilter _homeFilter = _HomeFilter.all;
   String? _resolvingKey;
   int _playRequest = 0;
@@ -92,6 +104,7 @@ class _LibraryShellState extends State<LibraryShell> {
   @override
   void initState() {
     super.initState();
+    _searchFocus.addListener(_updateSearchFocus);
     _searchOwner = _sync?.owner;
     _sync?.addListener(_updateCloud);
     _onlineSearch.addListener(_updateCloud);
@@ -105,6 +118,7 @@ class _LibraryShellState extends State<LibraryShell> {
       _sync?.addListener(_updateCloud);
     }
     if (oldWidget.search != widget.search) {
+      _homeCatalog = null;
       (oldWidget.search ?? _ownedSearch)?.removeListener(_updateCloud);
       _onlineSearch.addListener(_updateCloud);
     }
@@ -122,6 +136,8 @@ class _LibraryShellState extends State<LibraryShell> {
     setState(() {});
   }
 
+  void _updateSearchFocus() => setState(() {});
+
   void _refreshTracks() {
     _libraryVersion.value++;
     setState(() => _tracks = library.tracks());
@@ -129,6 +145,8 @@ class _LibraryShellState extends State<LibraryShell> {
 
   void _navigate(_Page page) {
     if (_page == page) return;
+    _playRequest++;
+    _resolvingKey = null;
     if (_page == _Page.search) _rememberSearch();
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _page = page);
@@ -153,15 +171,36 @@ class _LibraryShellState extends State<LibraryShell> {
     }
   }
 
+  // Keep guest favorites on this device. Playback URLs and credentials expire
+  // independently, so persist only the metadata needed to find the song.
+  late final List<TrackMetadata> _guestFavorites =
+      (jsonDecode(library.setting('catalog-likes:guest') ?? '[]') as List)
+          .whereType<Map<String, dynamic>>()
+          .map(TrackMetadata.fromJson)
+          .toList();
+
   bool _isPlaybackLiked(PlaybackController controller) {
     final current = controller.current;
     if (current != null) return _isTrackLiked(current);
     final remote = controller.remoteCurrent;
+    if (remote == null) return false;
     final sync = _sync;
-    if (remote != null && sync != null && sync.active) {
-      return sync.isLiked(remote.key);
+    return sync != null && sync.active
+        ? sync.isLiked(remote.key)
+        : _guestFavorites.any((track) => track.key == remote.historyKey);
+  }
+
+  void _setCatalogLike(TrackMetadata track, bool liked) {
+    final sync = _sync;
+    if (sync != null && sync.active) {
+      if (sync.status != SyncStatus.revoked) sync.setFavorite(track, liked);
+      return;
     }
-    return false;
+    _guestFavorites.removeWhere((item) => item.key == track.key);
+    if (liked) _guestFavorites.insert(0, track);
+    library.saveSetting('catalog-likes:guest', jsonEncode(_guestFavorites));
+    _libraryVersion.value++;
+    setState(() {});
   }
 
   void _togglePlaybackLike() {
@@ -171,20 +210,28 @@ class _LibraryShellState extends State<LibraryShell> {
       return;
     }
     final remote = playback.remoteCurrent;
-    final sync = _sync;
-    if (remote != null && sync != null && sync.active) {
-      if (sync.status == SyncStatus.revoked) return;
-      final meta = TrackMetadata(
-        key: remote.key,
+    if (remote == null) return;
+    _setCatalogLike(
+      TrackMetadata(
+        key: _sync?.active == true ? remote.key : remote.historyKey,
         title: remote.title,
         artist: remote.artist,
         album: remote.album,
         durationMs: remote.duration?.inMilliseconds,
-      );
-      sync.setFavorite(meta, !sync.isLiked(remote.key));
+      ),
+      !_isPlaybackLiked(playback),
+    );
+  }
+
+  void _openCatalogLike(TrackMetadata track) {
+    if (playback.remoteCurrent?.historyKey == track.key ||
+        playback.remoteCurrent?.key == track.key) {
+      _openPlayer(_reduced);
       return;
     }
-    _notice('Import or download this track to save likes locally.');
+    _navigate(_Page.search);
+    _searchScope = SearchScope.all;
+    _searchFor([track.title, track.artist].join(' ').trim());
   }
 
   Future<void> _import({bool folder = false}) async {
@@ -249,10 +296,81 @@ class _LibraryShellState extends State<LibraryShell> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  bool get _mobile => MediaQuery.sizeOf(context).width < 780;
+  bool get _reduced => _reduceMotion || MediaQuery.disableAnimationsOf(context);
+
+  Future<void> _selectTrack(
+    BuildContext source,
+    List<LocalTrack> tracks,
+    int index, {
+    bool lyrics = false,
+  }) async {
+    if (playback.busy || _playerOpen) return;
+    final track = tracks[index];
+    final active = playback.current?.id == track.id;
+    if (!_mobile && !lyrics) {
+      if (active) {
+        await playback.toggle();
+      } else {
+        await playback.playTracks(tracks, index);
+      }
+      return;
+    }
+    final route = ModalRoute.of(source);
+    final request = ++_playRequest;
+    if (_resolvingKey != null) setState(() => _resolvingKey = null);
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (!active) {
+      await playback.playTracks(tracks, index, autoplay: !lyrics);
+    } else if (!lyrics && !playback.playing) {
+      await playback.toggle();
+    }
+    if (!mounted ||
+        !source.mounted ||
+        route?.isCurrent == false ||
+        request != _playRequest ||
+        playback.current?.id != track.id ||
+        playback.error != null) {
+      return;
+    }
+    if (lyrics) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => LyricsView(
+            library: library,
+            playback: playback,
+            preview: widget.preview,
+            effects: _effects,
+            reduced: _reduced,
+            bottomDock: _detailDock(),
+          ),
+        ),
+      );
+    } else {
+      await _openPlayer(_reduced);
+    }
+  }
+
   Future<void> _openPlayer(bool reduced) async {
-    if (!playback.hasTrack) return;
+    if (!playback.hasTrack || _playerOpen) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _playerOpen = true;
+    try {
+      await _presentPlayer(reduced);
+    } finally {
+      _playerOpen = false;
+      if (mounted && _mobile) _expandedDock.value = true;
+    }
+  }
+
+  Future<void> _presentPlayer(bool reduced) async {
     final view = ListenableBuilder(
-      listenable: Listenable.merge([playback, ?_sync, _libraryVersion]),
+      listenable: Listenable.merge([
+        playback,
+        ?_sync,
+        _libraryVersion,
+        _onlineSearch,
+      ]),
       builder: (context, _) => Stack(
         fit: StackFit.expand,
         children: [
@@ -260,14 +378,27 @@ class _LibraryShellState extends State<LibraryShell> {
             program: widget.program,
             artworkPath: playback.activeCoverPath,
             artworkUrl: playback.activeCoverUrl,
-            effects: _effects,
+            effects: _effects && library.setting('live-background') != 'off',
             reduceMotion: reduced,
-            immersive: true,
+            immersive: library.setting('preview-immersive') != 'off',
           ),
-          PlayerView(
+          PlayerScreen(
             playback: playback,
             effects: _effects,
             library: library,
+            sharedArtwork: _mobile && !reduced,
+            bottomDock: _detailDock(returnToPlayer: true, collapse: true),
+            lyricsDock: _detailDock(returnToPlayer: true),
+            preview: widget.preview,
+            downloading:
+                playback.remoteCurrent != null &&
+                _onlineSearch.isDownloading(playback.remoteCurrent!),
+            onDownload: playback.remoteCurrent?.downloadable != true
+                ? null
+                : () {
+                    final item = playback.remoteCurrent;
+                    if (item != null) _downloadOnlineItem(item);
+                  },
             isLikedTrack: _isPlaybackLiked,
             onToggleLike: _togglePlaybackLike,
             onLibraryChanged: _refreshTracks,
@@ -287,34 +418,35 @@ class _LibraryShellState extends State<LibraryShell> {
         ),
       );
     } else {
-      await Navigator.of(context).push<void>(
-        PageRouteBuilder(
-          transitionDuration: reduced
-              ? Duration.zero
-              : const Duration(milliseconds: 260),
-          reverseTransitionDuration: reduced
-              ? Duration.zero
-              : const Duration(milliseconds: 200),
-          pageBuilder: (context, animation, secondary) => Scaffold(body: view),
-          transitionsBuilder: (context, animation, secondary, child) =>
-              SlideTransition(
-                position: Tween(begin: const Offset(0, .12), end: Offset.zero)
-                    .animate(
-                      CurvedAnimation(
-                        parent: animation,
-                        curve: Curves.easeOutCubic,
-                      ),
+      final route = PageRouteBuilder<void>(
+        transitionDuration: reduced
+            ? Duration.zero
+            : const Duration(milliseconds: 260),
+        reverseTransitionDuration: reduced
+            ? Duration.zero
+            : const Duration(milliseconds: 200),
+        pageBuilder: (context, animation, secondary) => Scaffold(body: view),
+        transitionsBuilder: (context, animation, secondary, child) =>
+            SlideTransition(
+              position: Tween(begin: const Offset(0, .12), end: Offset.zero)
+                  .animate(
+                    CurvedAnimation(
+                      parent: animation,
+                      curve: Curves.easeOutCubic,
                     ),
-                child: FadeTransition(opacity: animation, child: child),
-              ),
-        ),
+                  ),
+              child: FadeTransition(opacity: animation, child: child),
+            ),
       );
+      await Navigator.of(context).push(route);
+      await route.completed;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final reduced = _reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final reduced = _reduced;
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
       body: CallbackShortcuts(
         bindings: {
@@ -330,16 +462,6 @@ class _LibraryShellState extends State<LibraryShell> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              ListenableBuilder(
-                listenable: playback,
-                builder: (context, _) => AmbientArtworkBackground(
-                  program: widget.program,
-                  artworkPath: playback.activeCoverPath,
-                  artworkUrl: playback.activeCoverUrl,
-                  effects: _effects,
-                  reduceMotion: reduced,
-                ),
-              ),
               SafeArea(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -389,43 +511,85 @@ class _LibraryShellState extends State<LibraryShell> {
 
                     // Mobile layout: floating bottom dock overlaid above scrolling content
                     // so BackdropFilter genuinely blurs scrolling tracks & album art.
-                    return Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(gutter, 10, gutter, 0),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _header(false),
-                              if (_importing)
-                                const LinearProgressIndicator(
-                                  semanticsLabel: 'Importing audio files',
+                    return ValueListenableBuilder<bool>(
+                      valueListenable: _expandedDock,
+                      builder: (context, expanded, _) => Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Positioned.fill(
+                            top: switch (_page) {
+                              _Page.home => 0,
+                              _Page.search => 10,
+                              _ => 64,
+                            },
+                            bottom:
+                                expanded &&
+                                    playback.hasTrack &&
+                                    !keyboardVisible
+                                ? 57
+                                : 0,
+                            left: gutter,
+                            right: gutter,
+                            child: AnimatedSwitcher(
+                              duration: reduced
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 200),
+                              child: KeyedSubtree(
+                                key: ValueKey(_page),
+                                child: _screen(false),
+                              ),
+                            ),
+                          ),
+                          if (_page != _Page.search)
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Theme.of(context).scaffoldBackgroundColor,
+                                      Theme.of(context).scaffoldBackgroundColor,
+                                      Theme.of(context).scaffoldBackgroundColor
+                                          .withValues(alpha: 0),
+                                    ],
+                                    stops: const [0, .67, 1],
+                                  ),
                                 ),
-                              const SizedBox(height: 10),
-                              Expanded(
-                                child: AnimatedSwitcher(
-                                  duration: reduced
-                                      ? Duration.zero
-                                      : const Duration(milliseconds: 200),
-                                  switchInCurve: Curves.easeOutCubic,
-                                  switchOutCurve: Curves.easeInCubic,
-                                  child: KeyedSubtree(
-                                    key: ValueKey(_page),
-                                    child: _screen(false),
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    gutter,
+                                    8,
+                                    gutter,
+                                    13,
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      _header(false),
+                                      if (_importing)
+                                        const LinearProgressIndicator(
+                                          semanticsLabel:
+                                              'Importing audio files',
+                                        ),
+                                    ],
                                   ),
                                 ),
                               ),
-                            ],
+                            ),
+                          Positioned(
+                            left: gutter,
+                            right: gutter,
+                            bottom: 10,
+                            child: _mobileDock(
+                              reduced,
+                              allowExpansion: !keyboardVisible,
+                            ),
                           ),
-                        ),
-                        Positioned(
-                          left: gutter,
-                          right: gutter,
-                          bottom: 10,
-                          child: _mobileDock(reduced),
-                        ),
-                      ],
+                        ],
+                      ),
                     );
                   },
                 ),
@@ -459,20 +623,36 @@ class _LibraryShellState extends State<LibraryShell> {
     ),
   );
 
-  Widget _mobileDock(bool reduced) => ListenableBuilder(
-    listenable: playback,
+  Widget? _detailDock({bool returnToPlayer = false, bool collapse = false}) {
+    if (!_mobile) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+      child: _mobileDock(
+        _reduced,
+        onArtwork: returnToPlayer ? () => Navigator.of(context).pop() : null,
+        collapse: collapse,
+        allowExpansion: !returnToPlayer,
+      ),
+    );
+  }
+
+  Widget _mobileDock(
+    bool reduced, {
+    bool allowExpansion = true,
+    VoidCallback? onArtwork,
+    bool collapse = false,
+  }) => ListenableBuilder(
+    listenable: Listenable.merge([playback, _expandedDock]),
     builder: (context, _) {
-      final dock = PlaybackDock(
-        playback: playback,
-        effects: _effects,
-        compact: true,
-        openPlayer: () => _openPlayer(reduced),
-      );
-      final showNav = !playback.hasTrack || _showDockNavigation;
+      final showTransport =
+          allowExpansion &&
+          _expandedDock.value &&
+          playback.hasTrack &&
+          MediaQuery.viewInsetsOf(context).bottom == 0;
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (playback.error case final error?)
+          if (playback.error case final error? when onArtwork == null)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: LiquidGlassContainer(
@@ -491,54 +671,50 @@ class _LibraryShellState extends State<LibraryShell> {
                 ),
               ),
             ),
-          AnimatedSwitcher(
-            duration: reduced
-                ? Duration.zero
-                : const Duration(milliseconds: 220),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            child: showNav
-                ? Row(
-                    key: const ValueKey('dock-nav'),
-                    children: [
-                      Expanded(child: _navigation(wide: false)),
-                      if (playback.hasTrack) ...[
-                        const SizedBox(width: 10),
+          AnimatedSize(
+            duration: reduced ? Duration.zero : MusicTheme.motion,
+            curve: Curves.easeOutCubic,
+            child: showTransport
+                ? Padding(
+                    padding: const EdgeInsets.only(bottom: 7),
+                    child: Row(
+                      children: [
                         LiquidGlassButton(
-                          size: 54,
+                          tooltip: 'Minimize playback controls',
+                          size: 52,
                           effects: _effects,
-                          tooltip: 'Show playback controls',
-                          onPressed: () =>
-                              setState(() => _showDockNavigation = false),
-                          icon: TrackArtwork(
-                            size: 46,
-                            radius: 23,
-                            path: playback.activeCoverPath,
-                            url: playback.activeCoverUrl,
+                          onPressed: () => _expandedDock.value = false,
+                          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: MiniPlayer(
+                            playback: playback,
+                            effects: _effects,
+                            compact: true,
+                            sharedArtwork: !reduced,
+                            openPlayer: () => _openPlayer(reduced),
                           ),
                         ),
                       ],
-                    ],
+                    ),
                   )
-                : Row(
-                    key: const ValueKey('dock-player'),
-                    children: [
-                      LiquidGlassButton(
-                        size: 54,
-                        effects: _effects,
-                        tooltip: 'Show navigation',
-                        onPressed: () =>
-                            setState(() => _showDockNavigation = true),
-                        icon: Icon(
-                          _page.selected,
-                          color: Theme.of(context).colorScheme.onSurface,
-                          size: 22,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(child: dock),
-                    ],
-                  ),
+                : const SizedBox.shrink(),
+          ),
+          Row(
+            children: [
+              Expanded(child: _mobileNavigation(reduced)),
+              if (playback.hasTrack && !showTransport) ...[
+                const SizedBox(width: 10),
+                MiniPlayer.inline(
+                  playback: playback,
+                  effects: _effects,
+                  minimize: collapse,
+                  sharedArtwork: onArtwork == null && !reduced,
+                  openPlayer: onArtwork ?? () => _openPlayer(reduced),
+                ),
+              ],
+            ],
           ),
         ],
       );
@@ -547,7 +723,20 @@ class _LibraryShellState extends State<LibraryShell> {
 
   Widget _header(bool wide) => Row(
     children: [
-      if (!wide) ...[const RevolvixMark(size: 30), const SizedBox(width: 10)],
+      if (!wide && _page == _Page.home) ...[
+        if (widget.preview && _previewSignedIn)
+          CircleAvatar(
+            radius: 17,
+            backgroundImage: AssetImage(previewPortraits['Mira Vale']!),
+          )
+        else
+          const CircleAvatar(
+            radius: 17,
+            backgroundColor: MusicTheme.card,
+            child: RevolvixMark(size: 25),
+          ),
+        const SizedBox(width: 10),
+      ],
       if (!wide && _page == _Page.home)
         Expanded(
           child: TopFilterChips(
@@ -560,12 +749,12 @@ class _LibraryShellState extends State<LibraryShell> {
       else
         Expanded(
           child: Text(
-            _page.label,
+            _page == _Page.settings ? 'Settings' : _page.label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontWeight: FontWeight.w800,
-              fontSize: wide ? 27 : 22,
+              fontSize: wide || _page == _Page.settings ? 28 : 22,
               letterSpacing: -.6,
             ),
           ),
@@ -576,19 +765,47 @@ class _LibraryShellState extends State<LibraryShell> {
           icon: const Icon(Icons.add_rounded),
           label: const Text('Import audio'),
         )
-      else ...[
-        const SizedBox(width: 6),
-        LiquidGlassButton(
-          size: 40,
-          effects: _effects,
-          tooltip: 'Import audio',
-          onPressed: _importing ? null : _import,
-          icon: Icon(
-            Icons.add_rounded,
-            size: 20,
-            color: Theme.of(context).colorScheme.onSurface,
+      else if (_page != _Page.settings) ...[
+        if (_page == _Page.home) ...[
+          const SizedBox(width: 4),
+          LiquidGlassButton(
+            size: 40,
+            effects: _effects,
+            tooltip: 'Notifications',
+            onPressed: () {
+              setState(() => _notificationsSeen = true);
+              showGlassSheet(
+                context: context,
+                builder: (_) => const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: ListTile(
+                    title: Text('Notifications'),
+                    subtitle: Text('You are all caught up.'),
+                  ),
+                ),
+              );
+            },
+            icon: Badge(
+              isLabelVisible: !_notificationsSeen && widget.preview,
+              smallSize: 7,
+              backgroundColor: const Color(0xfff55c65),
+              child: const Icon(Icons.notifications_none_rounded, size: 20),
+            ),
           ),
-        ),
+        ] else ...[
+          const SizedBox(width: 6),
+          LiquidGlassButton(
+            size: 40,
+            effects: _effects,
+            tooltip: 'Import audio',
+            onPressed: _importing ? null : _import,
+            icon: Icon(
+              Icons.add_rounded,
+              size: 20,
+              color: Theme.of(context).colorScheme.onSurface,
+            ),
+          ),
+        ],
         const SizedBox(width: 8),
         LiquidGlassButton(
           size: 40,
@@ -597,14 +814,39 @@ class _LibraryShellState extends State<LibraryShell> {
           active: _page == _Page.settings,
           onPressed: () => _navigate(_Page.settings),
           icon: Icon(
-            Icons.tune_rounded,
-            size: 19,
+            Icons.person_outline_rounded,
+            size: 20,
             color: Theme.of(context).colorScheme.onSurface,
           ),
         ),
       ],
     ],
   );
+
+  Widget _mobileNavigation(bool reduced) {
+    const destinations = [
+      _Page.home,
+      _Page.search,
+      _Page.library,
+      _Page.settings,
+    ];
+    return NavBar(
+      destinations: [
+        for (final page in destinations)
+          (label: page.label, icon: page.icon, activeIcon: page.selected),
+      ],
+      selected: _page == _Page.liked ? 2 : destinations.indexOf(_page),
+      effects: _effects,
+      reduced: reduced,
+      onSelected: (index) {
+        final base = ModalRoute.of(context);
+        if (base != null && !base.isCurrent) {
+          Navigator.of(context).popUntil((route) => route == base);
+        }
+        _navigate(destinations[index]);
+      },
+    );
+  }
 
   Widget _navigation({required bool wide}) {
     final destinations = _Page.values;
@@ -655,25 +897,6 @@ class _LibraryShellState extends State<LibraryShell> {
         ),
       );
     }).toList();
-    if (!wide) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          for (final button in buttons)
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: LiquidGlassContainer(
-                  effects: _effects,
-                  radius: 26,
-                  blurSigma: 20,
-                  child: button,
-                ),
-              ),
-            ),
-        ],
-      );
-    }
     return LiquidGlassContainer(
       effects: _effects,
       radius: 30,
@@ -717,14 +940,23 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   Widget _screen(bool wide) => switch (_page) {
-    _Page.home => _home(wide),
+    _Page.home =>
+      wide
+          ? _home(true)
+          : ListenableBuilder(
+              listenable: playback,
+              builder: (_, _) => _mobileHome(),
+            ),
+
     _Page.search => _searchView(wide),
     _Page.library => LibraryBrowserView(
+      portraits: widget.preview ? previewPortraits : const {},
       library: library,
       playback: playback,
       tracks: _tracks,
       effects: _effects,
       buildTrackRow: _trackRow,
+      onOpenCollection: _openShelf,
       onImport: () => _import(),
       onImportFolder: () => _import(folder: true),
       importing: _importing,
@@ -734,6 +966,588 @@ class _LibraryShellState extends State<LibraryShell> {
     _Page.liked => _likedView(wide),
     _Page.settings => _settings(wide),
   };
+
+  Future<Map<String, List<SaavnCollection>>>? _homeCatalog;
+
+  Widget _catalogShelves(bool wide) => FutureBuilder(
+    future: _homeCatalog ??= _onlineSearch.browseHome(),
+    builder: (context, snapshot) {
+      final shelves = snapshot.data;
+      if (shelves == null || shelves.values.every((items) => items.isEmpty)) {
+        return const SizedBox.shrink();
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final shelf in shelves.entries)
+            if (shelf.value.isNotEmpty) ...[
+              _section(shelf.key, subtitle: 'JioSaavn'),
+              if (wide)
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    for (final item in shelf.value) _collectionCard(item, 146),
+                  ],
+                )
+              else
+                SnapShelf(
+                  key: PageStorageKey(('catalog', shelf.key)),
+                  height: 212 + _shelfTextGrowth,
+                  itemCount: shelf.value.length,
+                  itemBuilder: (_, index) =>
+                      _collectionCard(shelf.value[index], 150),
+                ),
+            ],
+        ],
+      );
+    },
+  );
+
+  Widget _collectionCard(SaavnCollection item, double width) {
+    final subtitle = item.subtitle.isEmpty
+        ? (item.kind == 'album' ? 'Album' : 'JioSaavn')
+        : item.subtitle;
+    return SizedBox(
+      width: width,
+      child: LiquidGlassContainer(
+        effects: _effects,
+        radius: 16,
+        blurSigma: 12,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: () => _openCollection(item),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TrackArtwork(size: width, url: item.artworkUrl, radius: 12),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 7),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openCollection(SaavnCollection item) async {
+    if (item.song case final song?) {
+      await _playOnlineItem(song);
+      return;
+    }
+    final tracks = _onlineSearch.collectionTracks(item);
+    await showGlassSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SizedBox(
+        height: MediaQuery.sizeOf(sheetContext).height * .73,
+        child: Column(
+          children: [
+            ListTile(
+              leading: TrackArtwork(size: 46, url: item.artworkUrl, radius: 8),
+              title: Text(item.title),
+              subtitle: const Text('JioSaavn'),
+              trailing: IconButton(
+                tooltip: 'Open on JioSaavn',
+                icon: const Icon(Icons.open_in_new),
+                onPressed: () =>
+                    launchUrl(item.page, mode: LaunchMode.externalApplication),
+              ),
+            ),
+            Expanded(
+              child: FutureBuilder<List<CatalogItem>>(
+                future: tracks,
+                builder: (context, snapshot) {
+                  final songs = snapshot.data;
+                  if (songs == null) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (songs.isEmpty) {
+                    return const Center(
+                      child: Text('The track list is unavailable.'),
+                    );
+                  }
+                  return ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+                    itemCount: songs.length,
+                    itemBuilder: (_, index) {
+                      final song = songs[index];
+                      return ListTile(
+                        leading: TrackArtwork(
+                          size: 44,
+                          url: song.artworkUrl,
+                          radius: 8,
+                        ),
+                        title: Text(
+                          song.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          song.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: const Icon(Icons.play_arrow_rounded),
+                        onTap: () {
+                          Navigator.pop(sheetContext);
+                          unawaited(_playOnlineItem(song));
+                        },
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  double get _shelfTextGrowth {
+    final scaler = MediaQuery.textScalerOf(context);
+    return (scaler.scale(15) + scaler.scale(13) - 28).clamp(0.0, 100.0) * 1.4;
+  }
+
+  Widget _mobileHome() {
+    if (_homeFilter == _HomeFilter.podcasts) {
+      return ListView(
+        padding: const EdgeInsets.only(top: 65, bottom: 104),
+        children: const [
+          SectionHeader('Podcasts', subtitle: 'No podcasts in your library.'),
+        ],
+      );
+    }
+    if (_homeFilter == _HomeFilter.energize) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 65),
+        child: _trackList(
+          [..._tracks.reversed],
+          heading: const SectionHeader(
+            'Energize',
+            subtitle: 'A faster mix from your library',
+          ),
+          empty: 'Import music to build a listening mix.',
+          bottomPadding: 104,
+        ),
+      );
+    }
+    if (_homeFilter != _HomeFilter.all) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 65),
+        child: _home(false),
+      );
+    }
+    final tracks = _tracks;
+    final recent = _sync?.active == true
+        ? const <LocalTrack>[]
+        : library.recentlyPlayed();
+    final artists = library.artists();
+    final albums = library.albums();
+    final playlists = library.playlists();
+    final hour = DateTime.now().hour;
+    final daypart = switch (hour) {
+      < 5 => 'late-night',
+      < 12 => 'morning',
+      < 18 => 'afternoon',
+      < 23 => 'evening',
+      _ => 'late-night',
+    };
+    final names = tracks
+        .map((track) => track.artist)
+        .where((artist) => artist.isNotEmpty)
+        .toSet()
+        .take(3)
+        .join(', ');
+    final resume = _sync?.active == true ? null : library.resumePoint();
+    return ListView(
+      key: const PageStorageKey('mobile-home'),
+      padding: const EdgeInsets.only(top: 65, bottom: 105),
+      children: [
+        SectionHeader(
+          'Your Playlists',
+          subtitle: widget.preview
+              ? 'Your likes and saved collections'
+              : 'Saved on this device',
+        ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: CoverCard(
+            width: 142,
+            title: 'Liked Songs',
+            onTap: () => _navigate(_Page.liked),
+            artwork: Container(
+              width: 142,
+              height: 142,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(MusicTheme.cover),
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xff4c28a7), Color(0xffa93b8c)],
+                ),
+              ),
+              child: const Center(
+                child: Icon(
+                  Icons.thumb_up_rounded,
+                  color: Colors.white,
+                  size: 44,
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (tracks.isNotEmpty) ...[
+          SectionHeader(
+            'Quick Picks',
+            subtitle: 'Fresh $daypart picks${names.isEmpty ? '' : ' · $names'}',
+          ),
+          LayoutBuilder(
+            builder: (context, constraints) => SnapShelf(
+              key: const PageStorageKey('quick-picks'),
+              height: 4 * (60 + _shelfTextGrowth),
+              itemWidth: constraints.maxWidth - (tracks.length > 4 ? 28 : 12),
+              itemCount: (tracks.length / 4).ceil(),
+              itemBuilder: (_, page) => Column(
+                children: [
+                  for (
+                    var index = page * 4;
+                    index < tracks.length && index < page * 4 + 4;
+                    index++
+                  )
+                    _trackRow(tracks, index, compact: true),
+                ],
+              ),
+            ),
+          ),
+        ] else ...[
+          const SectionHeader(
+            'Quick Picks',
+            subtitle: 'Import audio to build your offline rotation',
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilledButton.tonalIcon(
+              onPressed: _importing ? null : _import,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Import audio'),
+            ),
+          ),
+        ],
+        if (_sync?.active == true && _sync!.history.isNotEmpty) ...[
+          const SectionHeader(
+            'Listen Again',
+            subtitle: 'Rediscover your favorites',
+          ),
+          for (final point in _sync!.history.take(4)) _historyTile(point),
+        ] else if (recent.isNotEmpty) ...[
+          const SectionHeader(
+            'Listen Again',
+            subtitle: 'Rediscover your favorites',
+          ),
+          _mobileTrackShelf('listen-again', recent),
+        ],
+        if (artists.isNotEmpty) ...[
+          SectionHeader(
+            'Your Heavy Rotation',
+            subtitle: 'Artists shaping your $daypart listening',
+          ),
+          SnapShelf(
+            key: const PageStorageKey('heavy-rotation'),
+            height: 196 + _shelfTextGrowth,
+            itemCount: artists.length,
+            itemBuilder: (_, index) {
+              final artist = artists[index];
+              return ArtistCircle(
+                portraitAsset: widget.preview
+                    ? previewPortraits[artist.name]
+                    : null,
+                name: artist.name,
+                coverPath: artist.coverPath,
+                onTap: () => _openShelf(artist.name, artist.tracks),
+              );
+            },
+          ),
+        ],
+        if (tracks.length > 1) ...[
+          const SectionHeader(
+            'Made For You',
+            subtitle: 'More new discoveries beyond your library',
+          ),
+          _mobileTrackShelf('made-for-you', tracks.reversed.take(8).toList()),
+          const SectionHeader(
+            'Song mixes',
+            subtitle: 'Start a mix with a favorite track',
+          ),
+          if (widget.preview)
+            _previewMixes(tracks)
+          else
+            _genrePlaylists(library.genres()),
+        ],
+        if (widget.preview) ...[
+          const SectionHeader(
+            'Music videos for you',
+            subtitle: 'Featured performances',
+          ),
+          _previewVideos('featured-videos', tracks),
+        ],
+        if (albums.isNotEmpty && (tracks.length > 1 || widget.preview)) ...[
+          const SectionHeader(
+            'Albums for you',
+            subtitle: 'Full albums from your library',
+          ),
+          _albumShelf('albums', albums),
+        ],
+        if (playlists.isNotEmpty) ...[
+          const SectionHeader(
+            'Playlists',
+            subtitle: 'Collections you’ve put together',
+          ),
+          SnapShelf(
+            key: const PageStorageKey('playlists'),
+            height: 198 + _shelfTextGrowth,
+            itemCount: playlists.length,
+            itemBuilder: (_, index) {
+              final playlist = playlists[index];
+              return CoverCard(
+                width: 150,
+                title: playlist.name,
+                subtitle: '${playlist.trackCount} tracks',
+                artwork: TrackArtwork(size: 150, path: playlist.coverPath),
+                onTap: () => _openShelf(
+                  playlist.name,
+                  library.playlistTracks(playlist.id),
+                  playlistId: playlist.id,
+                ),
+              );
+            },
+          ),
+        ],
+        if (widget.preview && tracks.isNotEmpty) ...[
+          const SectionHeader(
+            'Albums & singles',
+            subtitle: 'Recent releases from your artists',
+          ),
+          _albumShelf('singles', albums.reversed.toList()),
+          const SectionHeader(
+            'Music videos',
+            subtitle: 'More from your rotation',
+          ),
+          _previewVideos('videos', tracks.reversed.toList()),
+        ] else
+          _catalogShelves(false),
+        if (resume != null && !playback.hasTrack) _localResumeCard(resume),
+      ],
+    );
+  }
+
+  Widget _mobileTrackShelf(String section, List<LocalTrack> tracks) =>
+      SnapShelf(
+        key: PageStorageKey(section),
+        height: 205 + _shelfTextGrowth,
+        itemCount: tracks.length,
+        itemBuilder: (_, index) {
+          final track = tracks[index];
+          return CoverCard(
+            width: 150,
+            title: track.title,
+            subtitle: track.artist,
+            artwork: TrackArtwork(size: 150, path: track.coverPath),
+            onTap: () => _selectTrack(context, tracks, index),
+            actions: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LikeButton(
+                  liked: _isTrackLiked(track),
+                  onPressed: () => _toggleTrackLike(track),
+                ),
+                IconButton(
+                  tooltip: 'More options for ${track.title}',
+                  onPressed: () =>
+                      _openTrackMenu(context, track, tracks, index),
+                  icon: const Icon(Icons.more_horiz_rounded),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+
+  Widget _previewMixes(List<LocalTrack> tracks) => SnapShelf(
+    key: const PageStorageKey('song-mixes'),
+    height: 200 + _shelfTextGrowth,
+    itemCount: 3,
+    itemBuilder: (_, index) {
+      final title = ['New Release Mix', 'After Hours', 'Day Shift'][index];
+      final ordered = [...tracks.skip(index), ...tracks.take(index)];
+      return CoverCard(
+        width: 150,
+        title: title,
+        subtitle: 'Mix',
+        artwork: Stack(
+          children: [
+            TrackArtwork(size: 150, path: ordered.first.coverPath),
+            Positioned(
+              left: 8,
+              right: 8,
+              bottom: 8,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  color: [
+                    const Color(0xffc2ec91),
+                    const Color(0xffb6a9fd),
+                    const Color(0xffffb881),
+                  ][index],
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  child: Text(
+                    title,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.black,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        onTap: () => _openShelf(title, ordered.take(6).toList()),
+      );
+    },
+  );
+
+  Widget _previewVideos(String section, List<LocalTrack> tracks) => SnapShelf(
+    key: PageStorageKey(section),
+    height: 169 + _shelfTextGrowth,
+    itemWidth: 198,
+    itemCount: tracks.length,
+    itemBuilder: (_, index) {
+      final track = tracks[index];
+      return CoverCard(
+        width: 198,
+        title: track.title,
+        subtitle: '2 min 52 sec · Preview',
+        artwork: ClipRRect(
+          borderRadius: BorderRadius.circular(MusicTheme.cover),
+          child: SizedBox(
+            width: 198,
+            height: 111,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                OverflowBox(
+                  maxHeight: 198,
+                  child: TrackArtwork(size: 198, path: track.coverPath),
+                ),
+                const Center(
+                  child: Icon(
+                    Icons.play_circle_outline_rounded,
+                    color: Colors.white,
+                    size: 33,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        onTap: () => _openShelf('Video preview · ${track.title}', [track]),
+      );
+    },
+  );
+
+  void _openShelf(
+    String name,
+    List<LocalTrack> initialTracks, {
+    String? playlistId,
+  }) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (page) => MusicDetailPage(
+          title: name,
+          dock: _detailDock(),
+          body: ValueListenableBuilder<int>(
+            valueListenable: _libraryVersion,
+            builder: (context, version, _) {
+              final tracks = playlistId == null
+                  ? initialTracks
+                  : library.playlistTracks(playlistId);
+              return CustomScrollView(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Column(
+                      children: [
+                        if (tracks.isNotEmpty) ...[
+                          Center(
+                            child: TrackArtwork(
+                              size: 176,
+                              path: tracks.first.coverPath,
+                              radius: 22,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Center(
+                            child: FilledButton.icon(
+                              icon: const Icon(Icons.play_arrow_rounded),
+                              onPressed: () => _selectTrack(page, tracks, 0),
+                              label: Text(
+                                'Play ${tracks.length} ${tracks.length == 1 ? 'track' : 'tracks'}',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 15),
+                        ] else
+                          const ListTile(
+                            title: Text('No tracks in this collection.'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  SliverList.builder(
+                    itemCount: tracks.length,
+                    itemBuilder: (_, index) =>
+                        _trackRow(tracks, index, playlistId: playlistId),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _home(bool wide) => ListenableBuilder(
     listenable: playback,
@@ -753,18 +1567,24 @@ class _LibraryShellState extends State<LibraryShell> {
         }
         return _trackList(
           library.recentlyPlayed(),
+          heading: const SectionHeader(
+            'Recently played',
+            subtitle: 'Return to a favorite track',
+          ),
           empty: 'Tracks you play appear here.',
           bottomPadding: 104,
         );
       }
       if (!wide && _homeFilter == _HomeFilter.playlists) {
         return LibraryBrowserView(
+          portraits: widget.preview ? previewPortraits : const {},
           key: const ValueKey('home-playlists'),
           library: library,
           playback: playback,
           tracks: _tracks,
           effects: _effects,
           buildTrackRow: _trackRow,
+          onOpenCollection: _openShelf,
           onImport: () => _import(),
           onImportFolder: () => _import(folder: true),
           importing: _importing,
@@ -781,93 +1601,44 @@ class _LibraryShellState extends State<LibraryShell> {
           ? 'Good afternoon'
           : 'Good evening';
       final recent = signedIn ? const <LocalTrack>[] : library.recentlyPlayed();
-      final albums = library.albums();
       final resume = signedIn ? null : library.resumePoint();
       final active = playback.hasTrack;
-      final quickArtists = _tracks
-          .take(4)
-          .map((t) => t.artist.trim())
-          .where((a) => a.isNotEmpty)
-          .toSet()
-          .join(', ');
       final genres = library.genres();
 
       return ListView(
         padding: EdgeInsets.only(bottom: wide ? 20 : 104),
         children: [
-          _section('Genre playlists'),
+          if (!widget.preview) _catalogShelves(wide),
+          _section('Genre playlists', subtitle: 'Browse by style'),
           _genrePlaylists(genres),
           if (history.isNotEmpty) ...[
-            _section('Listening history'),
+            _section(
+              'Listening history',
+              subtitle: 'Music you played recently',
+            ),
             for (final point in history.take(4)) _historyTile(point),
           ],
-          if (wide || _tracks.isEmpty)
-            LiquidGlassContainer(
-              radius: 32,
-              effects: _effects,
-              padding: EdgeInsets.all(wide ? 32 : 21),
-              child: Flex(
-                direction: wide ? Axis.horizontal : Axis.vertical,
-                crossAxisAlignment: wide
-                    ? CrossAxisAlignment.center
-                    : CrossAxisAlignment.start,
-                children: [
-                  if (!wide) ...[
-                    const RevolvixMark(size: 58),
-                    const SizedBox(height: 12),
-                  ],
-                  if (wide)
-                    Expanded(child: _welcome(greeting, resume, active, wide))
-                  else
-                    _welcome(greeting, resume, active, wide),
-                  if (wide)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 25,
-                        vertical: 10,
-                      ),
-                      child: RevolvixMark(size: 145),
-                    ),
-                ],
-              ),
+          LiquidGlassContainer(
+            radius: 32,
+            effects: _effects,
+            padding: const EdgeInsets.all(32),
+            child: Row(
+              children: [
+                Expanded(child: _welcome(greeting, resume, active)),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 25, vertical: 10),
+                  child: RevolvixMark(size: 145),
+                ),
+              ],
             ),
-          if (!wide && _tracks.isNotEmpty) ...[
-            _section(
-              'Quick picks',
-              subtitle: quickArtists.isEmpty
-                  ? 'Fresh picks from your offline library'
-                  : 'Fresh picks · $quickArtists',
-            ),
-            _trackRows(_tracks.take(4).toList(), compact: true),
-            if (recent.isNotEmpty) ...[
-              _section(
-                'Listen again',
-                subtitle: 'Rediscover your recent plays',
-              ),
-              _recentShelf(recent),
-            ],
-            if (albums.isNotEmpty) ...[
-              _section('Your albums', subtitle: 'Grouped from your library'),
-              _albumShelf(albums),
-            ],
-            if (_tracks.length > 4) ...[
-              _section('Recently added'),
-              _recentShelf(_tracks.skip(4).take(8).toList()),
-            ],
-            if (resume != null && !active) ...[
-              const SizedBox(height: 16),
-              _localResumeCard(resume),
-            ],
-          ],
-          if (wide && recent.isNotEmpty) ...[
-            _section('Recently played'),
+          ),
+          if (recent.isNotEmpty) ...[
+            _section('Recently played', subtitle: 'Return to a recent track'),
             _trackRows(recent),
           ],
           if (_tracks.isNotEmpty) ...[
-            if (wide) ...[
-              _section('Recently added'),
-              _trackRows(_tracks.take(6).toList()),
-            ],
+            _section('Recently added', subtitle: 'New in your library'),
+            _trackRows(_tracks.take(6).toList()),
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
@@ -895,7 +1666,12 @@ class _LibraryShellState extends State<LibraryShell> {
     trailing: const Icon(Icons.play_arrow_rounded),
     onTap: () async {
       final resumed = await widget.onResumeHistory?.call(point);
-      if (mounted && resumed != true) {
+      if (mounted &&
+          resumed == true &&
+          _mobile &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await _openPlayer(_reduced);
+      } else if (mounted && resumed != true) {
         _notice(
           point.track.key.contains(':')
               ? 'This recording is unavailable from its provider.'
@@ -946,150 +1722,31 @@ class _LibraryShellState extends State<LibraryShell> {
     ),
   );
 
-  Widget _recentShelf(List<LocalTrack> tracks) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [for (var i = 0; i < tracks.length; i++) _shelfCard(tracks, i)],
-    ),
-  );
-
-  Widget _shelfCard(List<LocalTrack> tracks, int index) {
-    final track = tracks[index];
-    final liked = _isTrackLiked(track);
-    return Padding(
-      padding: const EdgeInsets.only(right: 14),
-      child: SizedBox(
-        width: 158,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () => playback.playTracks(tracks, index),
-              child: TrackArtwork(size: 158, radius: 14, path: track.coverPath),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        track.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                          color: Theme.of(context).colorScheme.onSurface,
-                        ),
-                      ),
-                      if (track.artist.isNotEmpty)
-                        Text(
-                          track.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurfaceVariant,
-                            fontSize: 12,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                InkResponse(
-                  radius: 18,
-                  onTap: () => _toggleTrackLike(track),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(
-                      liked
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      size: 17,
-                      color: liked
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-                InkResponse(
-                  radius: 18,
-                  onTap: () => _openTrackMenu(track, tracks, index),
-                  child: Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(
-                      Icons.more_vert_rounded,
-                      size: 17,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _albumShelf(List<LocalAlbum> albums) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (final album in albums)
-          Padding(
-            padding: const EdgeInsets.only(right: 14),
-            child: SizedBox(
-              width: 152,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: () => playback.playTracks(album.tracks, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TrackArtwork(size: 152, radius: 14, path: album.coverPath),
-                    const SizedBox(height: 8),
-                    Text(
-                      album.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
-                        color: Theme.of(context).colorScheme.onSurface,
-                      ),
-                    ),
-                    Text(
-                      '${album.artist} · ${album.tracks.length} ${album.tracks.length == 1 ? 'track' : 'tracks'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ],
-    ),
+  Widget _albumShelf(String section, List<LocalAlbum> albums) => SnapShelf(
+    key: PageStorageKey(section),
+    height: 200 + _shelfTextGrowth,
+    itemCount: albums.length,
+    itemBuilder: (_, index) {
+      final album = albums[index];
+      return CoverCard(
+        width: 150,
+        title: album.name,
+        subtitle: album.artist,
+        artwork: TrackArtwork(size: 150, path: album.coverPath),
+        onTap: () => _openShelf(album.name, album.tracks),
+      );
+    },
   );
 
   Future<void> _openTrackMenu(
+    BuildContext source,
     LocalTrack track,
     List<LocalTrack> contextTracks,
-    int index,
-  ) => showTrackActionsSheet(
-    context,
+    int index, {
+    String? playlistId,
+  }) => showTrackActionsSheet(
+    source,
+    playlistId: playlistId,
     track: track,
     queueContext: contextTracks,
     indexInContext: index,
@@ -1097,16 +1754,9 @@ class _LibraryShellState extends State<LibraryShell> {
     playback: playback,
     isLiked: _isTrackLiked(track),
     onToggleLike: () => _toggleTrackLike(track),
-    onOpenLyrics: () => showGlassSheet(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-
-      builder: (_) => SizedBox(
-        height: MediaQuery.sizeOf(context).height * .76,
-        child: LyricsPanel(library: library, playback: playback),
-      ),
-    ),
+    onOpenLyrics: () =>
+        _selectTrack(source, contextTracks, index, lyrics: true),
+    onPlay: () => _selectTrack(source, contextTracks, index),
     onLibraryChanged: _refreshTracks,
     onNotice: _notice,
   );
@@ -1114,29 +1764,36 @@ class _LibraryShellState extends State<LibraryShell> {
   Widget _likedView(bool wide) {
     final sync = _sync;
     final bottomPad = wide ? 16.0 : 104.0;
-    if (sync == null || !sync.active) {
-      return _trackList(
-        _tracks.where((track) => track.liked).toList(),
-        empty: 'Tracks you like appear here.',
-        bottomPadding: bottomPad,
-      );
-    }
     final localKeys = _tracks.map((track) => track.id).toSet();
-    final local = _tracks.where((track) => sync.isLiked(track.id)).toList();
-    final remote = sync.favorites
+    final signedIn = sync != null && sync.active;
+    final local = signedIn
+        ? _tracks.where((track) => sync.isLiked(track.id)).toList()
+        : _tracks.where((track) => track.liked).toList();
+    final remote = (signedIn ? sync.favorites : _guestFavorites)
         .where((track) => !localKeys.contains(track.key))
         .toList();
     if (remote.isEmpty) {
       return _trackList(
         local,
+        heading: const SectionHeader(
+          'Favorites',
+          subtitle: 'Songs you’ve liked',
+        ),
         empty: 'Tracks you like appear here.',
         bottomPadding: bottomPad,
       );
     }
     return ListView.builder(
       padding: EdgeInsets.only(bottom: bottomPad),
-      itemCount: local.length + remote.length,
-      itemBuilder: (context, index) {
+      itemCount: local.length + remote.length + 1,
+      itemBuilder: (context, row) {
+        if (row == 0) {
+          return const SectionHeader(
+            'Favorites',
+            subtitle: 'Songs you’ve liked',
+          );
+        }
+        final index = row - 1;
         if (index < local.length) return _trackRow(local, index);
         final track = remote[index - local.length];
         return ListTile(
@@ -1144,37 +1801,38 @@ class _LibraryShellState extends State<LibraryShell> {
             Icons.cloud_outlined,
             color: Theme.of(context).colorScheme.primary,
           ),
-          title: Text(track.title),
-          subtitle: const Text('Import this audio on this device to play it.'),
-          onTap: _importing ? null : _import,
-          trailing: IconButton(
-            tooltip: 'Remove from liked songs',
-            onPressed: sync.status == SyncStatus.revoked
+          title: Text(
+            track.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: track.key.contains(':')
+              ? Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis)
+              : const Text('Import this audio on this device to play it.'),
+          onTap: track.key.contains(':')
+              ? () => _openCatalogLike(track)
+              : _importing
+              ? null
+              : _import,
+          trailing: LikeButton(
+            liked: true,
+            onPressed: sync?.status == SyncStatus.revoked
                 ? null
-                : () => sync.setFavorite(track, false),
-            icon: Icon(
-              Icons.favorite_rounded,
-              color: Theme.of(context).colorScheme.primary,
-            ),
+                : () => _setCatalogLike(track, false),
           ),
         );
       },
     );
   }
 
-  Widget _welcome(
-    String greeting,
-    ResumePoint? resume,
-    bool active,
-    bool wide,
-  ) => Column(
+  Widget _welcome(String greeting, ResumePoint? resume, bool active) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Text(
         greeting,
         style: TextStyle(
           fontWeight: FontWeight.w800,
-          fontSize: wide ? 44 : 29,
+          fontSize: 44,
           height: 1.1,
           letterSpacing: -1.2,
         ),
@@ -1215,34 +1873,8 @@ class _LibraryShellState extends State<LibraryShell> {
     ],
   );
 
-  Widget _section(String text, {String? subtitle}) => Padding(
-    padding: const EdgeInsets.fromLTRB(2, 20, 2, 10),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          text,
-          style: const TextStyle(
-            fontSize: 23,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -.4,
-          ),
-        ),
-        if (subtitle != null && subtitle.isNotEmpty) ...[
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-              fontSize: 13,
-            ),
-          ),
-        ],
-      ],
-    ),
-  );
+  Widget _section(String text, {String? subtitle}) =>
+      SectionHeader(text, subtitle: subtitle);
 
   static const _genreMixes = <String, List<(String, String)>>{
     'Hindi pop': [
@@ -1331,7 +1963,12 @@ class _LibraryShellState extends State<LibraryShell> {
       shrinkWrap: true,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
-        _section(title),
+        _section(
+          title,
+          subtitle: tracks.isEmpty
+              ? 'Suggested songs'
+              : 'Songs in this collection',
+        ),
         if (tracks.isNotEmpty) _trackRows(tracks),
         for (final (song, artist) in suggestions)
           ListTile(
@@ -1370,10 +2007,8 @@ class _LibraryShellState extends State<LibraryShell> {
     setState(() {});
     _searchDebounce?.cancel();
     final query = value.trim();
-    if (query.isEmpty) {
-      _onlineSearch.clearOnline();
-      return;
-    }
+    _onlineSearch.clearOnline();
+    if (query.isEmpty) return;
     _searchDebounce = Timer(const Duration(milliseconds: 250), () {
       _rememberSearch();
       if (_searchScope != SearchScope.offline &&
@@ -1389,14 +2024,42 @@ class _LibraryShellState extends State<LibraryShell> {
     _searchDebounce?.cancel();
     final query = _search.text.trim();
     if (query.isEmpty) return;
-    _onlineSearch.searchOnline(
-      query,
-      scope:
-          _searchScope == SearchScope.offline ||
-              _searchScope == SearchScope.cloud
-          ? SearchScope.all
-          : _searchScope,
+    _onlineSearch.searchOnline(query, scope: _searchScope);
+  }
+
+  void _findOnYouTube(CatalogItem item) {
+    _searchDebounce?.cancel();
+    _navigate(_Page.search);
+    final query = [
+      item.title,
+      item.artist,
+    ].where((part) => part.isNotEmpty).join(' ');
+    setState(() {
+      _searchScope = SearchScope.youtube;
+      _search.text = query;
+    });
+    _rememberSearch();
+    unawaited(
+      _onlineSearch.searchOnline(
+        query,
+        scope: SearchScope.youtube,
+        recording: item,
+      ),
     );
+  }
+
+  void _showYouTubeFallback(CatalogItem item) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('JioSaavn playback unavailable for this song.'),
+          action: SnackBarAction(
+            label: 'Find on YouTube',
+            onPressed: () => _findOnYouTube(item),
+          ),
+        ),
+      );
   }
 
   Future<void> _playOnlineItem(CatalogItem item) async {
@@ -1406,15 +2069,23 @@ class _LibraryShellState extends State<LibraryShell> {
     final owner = _sync?.owner;
     setState(() => _resolvingKey = item.key);
     try {
-      if (item.key == playback.activeId) {
-        await playback.toggle();
+      if (item.key == playback.activeId && playback.error == null) {
+        if (_mobile) {
+          await _openPlayer(_reduced);
+        } else {
+          await playback.toggle();
+        }
         return;
       }
       final resolved = await _onlineSearch.resolveItem(item, _tracks);
       if (!mounted || request != _playRequest || owner != _sync?.owner) return;
       if (resolved.localTrack case final local?
           when local.id == playback.current?.id) {
-        await playback.toggle();
+        if (_mobile) {
+          await _openPlayer(_reduced);
+        } else {
+          await playback.toggle();
+        }
         return;
       }
       if (resolved.accessDenied && item.source == ProviderSource.youtube) {
@@ -1449,6 +2120,10 @@ class _LibraryShellState extends State<LibraryShell> {
         return;
       }
       if (!resolved.isPlayable) {
+        if (item.source == ProviderSource.jiosaavn) {
+          _showYouTubeFallback(item);
+          return;
+        }
         _notice(
           resolved.unavailableReason ??
               'Import this track or connect an OpenSubsonic server to play it.',
@@ -1456,6 +2131,25 @@ class _LibraryShellState extends State<LibraryShell> {
         return;
       }
       await playback.playCatalogItem(item, resolved);
+      if (mounted &&
+          request == _playRequest &&
+          owner == _sync?.owner &&
+          playback.error == null &&
+          _mobile &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await _openPlayer(_reduced);
+      }
+      if (mounted &&
+          request == _playRequest &&
+          owner == _sync?.owner &&
+          item.source == ProviderSource.jiosaavn &&
+          playback.error != null) {
+        _showYouTubeFallback(item);
+      }
+    } on Exception {
+      if (mounted && request == _playRequest) {
+        _notice('Could not load this recording. Try again.');
+      }
     } finally {
       if (mounted && request == _playRequest) {
         setState(() => _resolvingKey = null);
@@ -1467,7 +2161,7 @@ class _LibraryShellState extends State<LibraryShell> {
     try {
       final result = await _onlineSearch.downloadItem(item, library);
       if (!mounted || result == null) return;
-      setState(() => _tracks = library.tracks());
+      _refreshTracks();
       if (result.added > 0) {
         _notice('Downloaded ${item.title} to your offline library.');
       } else if (result.duplicates > 0) {
@@ -1479,6 +2173,37 @@ class _LibraryShellState extends State<LibraryShell> {
       if (mounted) _notice(error.message);
     } on Exception {
       if (mounted) _notice('Could not download ${item.title}.');
+    }
+  }
+
+  void _clearSearch() {
+    _searchDebounce?.cancel();
+    _search.clear();
+    _onlineSearch.clearOnline();
+    setState(() {});
+  }
+
+  void _searchFor(String term) {
+    _search.value = TextEditingValue(
+      text: term,
+      selection: TextSelection.collapsed(offset: term.length),
+    );
+    _onSearchChanged(term);
+  }
+
+  Future<void> _recognizeVoice() async {
+    try {
+      final words = await const MethodChannel('revolvix/voice')
+          .invokeMethod<String>('recognize');
+      if (!mounted || _page != _Page.search || words == null || words.isEmpty) {
+        return;
+      }
+      _searchFor(words);
+    } on PlatformException {
+      if (mounted && _page == _Page.search) {
+        _searchFocus.requestFocus();
+        _notice('Voice input is unavailable on this device.');
+      }
     }
   }
 
@@ -1502,6 +2227,12 @@ class _LibraryShellState extends State<LibraryShell> {
             _searchScope == SearchScope.cloud
         ? const <CatalogItem>[]
         : _onlineSearch.onlineItems.where((item) {
+            if (_searchScope == SearchScope.jiosaavn) {
+              return item.source == ProviderSource.jiosaavn;
+            }
+            if (_searchScope == SearchScope.youtube) {
+              return item.source == ProviderSource.youtube;
+            }
             if (_searchScope == SearchScope.opensubsonic) {
               return item.source == ProviderSource.opensubsonic;
             }
@@ -1514,6 +2245,8 @@ class _LibraryShellState extends State<LibraryShell> {
     final scopes = [
       SearchScope.all,
       SearchScope.offline,
+      SearchScope.jiosaavn,
+      SearchScope.youtube,
       if (_sync?.active == true) SearchScope.cloud,
       if (_onlineSearch.serverConnected) SearchScope.opensubsonic,
       SearchScope.catalog,
@@ -1522,64 +2255,101 @@ class _LibraryShellState extends State<LibraryShell> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _search,
-          autofocus: true,
-          textInputAction: TextInputAction.search,
-          onChanged: _onSearchChanged,
-          onSubmitted: (_) => _runOnlineSearchNow(),
-          decoration: InputDecoration(
-            labelText: 'Find tracks, artists or albums',
-            prefixIcon: const Icon(Icons.search_rounded),
-            suffixIcon: query.isEmpty
-                ? null
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: 'Search online',
-                        icon: const Icon(Icons.travel_explore_rounded),
-                        onPressed: _runOnlineSearchNow,
-                      ),
-                      IconButton(
-                        tooltip: 'Clear search',
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () {
-                          _searchDebounce?.cancel();
-                          _search.clear();
-                          _onlineSearch.clearOnline();
-                          setState(() {});
-                        },
-                      ),
-                    ],
-                  ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final scope in scopes)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(scope.label),
-                    selected: _searchScope == scope,
-                    onSelected: (_) {
-                      _searchDebounce?.cancel();
-                      setState(() => _searchScope = scope);
-                      if (query.isNotEmpty &&
-                          scope != SearchScope.offline &&
-                          scope != SearchScope.cloud) {
-                        _onlineSearch.searchOnline(query, scope: scope);
-                      }
-                    },
+        Row(
+          children: [
+            Expanded(
+              child: LiquidGlassContainer(
+                effects: _effects,
+                radius: MusicTheme.panel,
+                child: TextField(
+                  controller: _search,
+                  focusNode: _searchFocus,
+                  textInputAction: TextInputAction.search,
+                  onChanged: _onSearchChanged,
+                  onSubmitted: (_) => _runOnlineSearchNow(),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: _searchFocus.hasFocus
+                        ? 'Search Music…'
+                        : 'Search Music, Artists, Albums…',
+                    hintStyle: MusicTheme.caption(context),
+                    border: InputBorder.none,
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: query.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: _clearSearch,
+                          )
+                        : Platform.isAndroid
+                        ? IconButton.filledTonal(
+                            style: IconButton.styleFrom(
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onSurface
+                                  .withValues(alpha: .14),
+                              foregroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onSurface,
+                            ),
+                            tooltip: 'Voice input',
+                            onPressed: _recognizeVoice,
+                            icon: const Icon(Icons.mic_none_rounded, size: 19),
+                          )
+                        : null,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 15),
                   ),
                 ),
-            ],
-          ),
+              ),
+            ),
+            if (_searchFocus.hasFocus)
+              TextButton(
+                onPressed: () {
+                  _clearSearch();
+                  _searchFocus.unfocus();
+                },
+                child: const Text('Cancel'),
+              ),
+          ],
         ),
+        const SizedBox(height: 10),
+        if (_searchFocus.hasFocus || query.isNotEmpty || wide)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                if (_searchFocus.hasFocus && query.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ActionChip(
+                      label: const Text('Your Playlists'),
+                      onPressed: () {
+                        _homeFilter = _HomeFilter.playlists;
+                        _navigate(_Page.home);
+                      },
+                    ),
+                  ),
+                for (final scope in scopes)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(scope.label),
+                      selected: _searchScope == scope,
+                      onSelected: (_) {
+                        _searchDebounce?.cancel();
+                        setState(() => _searchScope = scope);
+                        _onlineSearch.clearOnline();
+                        if (query.isNotEmpty &&
+                            scope != SearchScope.offline &&
+                            scope != SearchScope.cloud) {
+                          _onlineSearch.searchOnline(query, scope: scope);
+                        }
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
         if (_onlineSearch.searching)
           const Padding(
             padding: EdgeInsets.only(top: 8),
@@ -1601,6 +2371,35 @@ class _LibraryShellState extends State<LibraryShell> {
     );
   }
 
+  Widget _recentSearchRow(String term, List<String> history) {
+    final match = _tracks
+        .where((track) => track.title.toLowerCase() == term.toLowerCase())
+        .firstOrNull;
+    return SongRow(
+      title: term,
+      artist: match == null
+          ? ''
+          : match.artist.isEmpty
+          ? 'Song'
+          : 'Song · ${match.artist}',
+      artwork: match == null
+          ? const SizedBox.square(
+              dimension: 45,
+              child: Icon(Icons.history_rounded),
+            )
+          : TrackArtwork(size: 45, path: match.coverPath),
+      onTap: () => _searchFor(term),
+      actions: IconButton(
+        tooltip: 'Remove search',
+        icon: const Icon(Icons.close_rounded),
+        onPressed: () => setState(() {
+          history.remove(term);
+          library.saveSetting(_historyKey, jsonEncode(history));
+        }),
+      ),
+    );
+  }
+
   Widget _searchResultsList({
     required bool wide,
     required String query,
@@ -1611,49 +2410,61 @@ class _LibraryShellState extends State<LibraryShell> {
     final bottomPad = wide ? 16.0 : 104.0;
     if (query.isEmpty) {
       final history = _recentSearches;
-      if (history.isNotEmpty) {
-        return ListView(
-          padding: EdgeInsets.only(bottom: bottomPad),
-          children: [
-            ListTile(
-              title: const Text('Recent searches'),
-              trailing: TextButton(
-                onPressed: () =>
-                    setState(() => library.saveSetting(_historyKey, '[]')),
-                child: const Text('Clear all'),
+      return CustomScrollView(
+        slivers: [
+          if (history.isNotEmpty || _searchFocus.hasFocus) ...[
+            SliverToBoxAdapter(
+              child: SectionHeader(
+                'Recents',
+                subtitle: history.isNotEmpty
+                    ? 'Recent searches'
+                    : 'Searches you make appear here',
               ),
             ),
-            for (final term in history)
-              ListTile(
-                leading: const Icon(Icons.history),
-                title: Text(term),
-                onTap: () {
-                  _search.text = term;
-                  _onSearchChanged(term);
-                },
-                trailing: IconButton(
-                  tooltip: 'Remove search',
-                  icon: const Icon(Icons.close),
-                  onPressed: () => setState(() {
-                    history.remove(term);
-                    library.saveSetting(_historyKey, jsonEncode(history));
-                  }),
-                ),
-              ),
+            SliverList.builder(
+              itemCount: history.length,
+              itemBuilder: (_, i) => _recentSearchRow(history[i], history),
+            ),
           ],
-        );
-      }
-      return Center(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(20, 20, 20, bottomPad),
-          child: Text(
-            'Search your offline library, synced cloud likes, or online catalogs.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+          if (!_searchFocus.hasFocus) ...[
+            const SliverToBoxAdapter(
+              child: SectionHeader(
+                'Browse Categories',
+                subtitle: 'Explore by mood, genre or language',
+              ),
             ),
-          ),
-        ),
+            SliverGrid.builder(
+              itemCount: musicCategories.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: wide ? 4 : 2,
+                mainAxisExtent: 65 + _shelfTextGrowth,
+                mainAxisSpacing: 9,
+                crossAxisSpacing: 9,
+              ),
+              itemBuilder: (_, index) => BrowseCategory(
+                category: musicCategories[index],
+                coverPath: _tracks.isEmpty
+                    ? null
+                    : _tracks[index % _tracks.length].coverPath,
+                onTap: () {
+                  if (widget.preview && _tracks.isNotEmpty) {
+                    final tracks = [
+                      ..._tracks.skip(index % _tracks.length),
+                      ..._tracks.take(index % _tracks.length),
+                    ];
+                    _openShelf(
+                      musicCategories[index].$1,
+                      tracks.take(6).toList(),
+                    );
+                  } else {
+                    _searchFor(musicCategories[index].$3);
+                  }
+                },
+              ),
+            ),
+          ],
+          SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
+        ],
       );
     }
     if (offline.isEmpty &&
@@ -1677,15 +2488,22 @@ class _LibraryShellState extends State<LibraryShell> {
       padding: EdgeInsets.only(bottom: bottomPad),
       children: [
         if (offline.isNotEmpty) ...[
-          _section('Offline library'),
+          _section('Offline library', subtitle: 'Songs on this device'),
           _trackRows(offline),
         ],
         if (cloud.isNotEmpty) ...[
-          _section('Synced cloud'),
+          _section('Synced cloud', subtitle: 'Matches from your account'),
           for (final item in cloud) _catalogRow(item),
         ],
         if (online.isNotEmpty) ...[
-          _section('Online results'),
+          _section(
+            _searchScope == SearchScope.youtube
+                ? 'YouTube results'
+                : _searchScope == SearchScope.jiosaavn
+                ? 'JioSaavn results'
+                : 'Online results',
+            subtitle: 'Matches for your search',
+          ),
           if (_onlineSearch.correctedQuery case final corrected?)
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
@@ -1759,11 +2577,9 @@ class _LibraryShellState extends State<LibraryShell> {
 
     final downloading = _onlineSearch.isDownloading(item);
     final metaParts = [
+      if (localMatch == null) item.attributionLabel ?? item.source.label,
       if (item.detail.isNotEmpty) item.detail,
-      if (localMatch != null)
-        'In library'
-      else
-        item.attributionLabel ?? item.source.label,
+      if (localMatch != null) 'In library',
       if (item.qualityLabel case final quality? when localMatch == null)
         quality,
       if (item.variant != RecordingVariant.studio) item.variant.label,
@@ -1826,7 +2642,7 @@ class _LibraryShellState extends State<LibraryShell> {
                   icon: const Icon(Icons.search_rounded),
                   onPressed: () => _playOnlineItem(item),
                 ),
-              if (officialLink != null && item.streamable)
+              if (officialLink != null && item.streamable && !item.downloadable)
                 IconButton(
                   tooltip: 'Open on $officialDestination',
                   icon: const Icon(Icons.open_in_new),
@@ -1857,10 +2673,140 @@ class _LibraryShellState extends State<LibraryShell> {
     );
   }
 
+  Widget _settingsDetail(Widget page) {
+    final dock = _detailDock();
+    if (dock == null) return page;
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      body: page,
+      bottomNavigationBar: SafeArea(top: false, child: dock),
+    );
+  }
+
+  Future<void> _openAccount() async {
+    final account = widget.account;
+    if (account == null) return;
+    final signedIn = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _settingsDetail(AccountPage(account: account)),
+      ),
+    );
+    if (mounted && signedIn == true) {
+      _homeFilter = _HomeFilter.all;
+      _navigate(_Page.home);
+    }
+  }
+
+  Widget _visualSetting(
+    String key,
+    IconData icon,
+    String title,
+    String detail,
+  ) {
+    final enabled = library.setting(key) != 'off';
+    void update(bool value) =>
+        setState(() => library.saveSetting(key, value ? 'on' : 'off'));
+    return SettingRow(
+      icon: icon,
+      title: title,
+      description: detail,
+      onTap: () => update(!enabled),
+      control: Toggle(value: enabled, label: title, onChanged: update),
+    );
+  }
+
+  Widget _liveBackground() => _visualSetting(
+    'live-background',
+    Icons.gradient_rounded,
+    'Live Background',
+    'Animate the player with colors sampled from its cover.',
+  );
+
+  Future<void> _exportPreview() async {
+    final json = const JsonEncoder.withIndent('  ').convert([
+      for (final track in _tracks)
+        {
+          'title': track.title,
+          'artist': track.artist,
+          'album': track.album,
+          'liked': _isTrackLiked(track),
+        },
+    ]);
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (page) => MusicDetailPage(
+          title: 'Export Data',
+          dock: _detailDock(),
+          body: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(child: SelectableText(json)),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: json));
+                  if (page.mounted) {
+                    ScaffoldMessenger.of(page).showSnackBar(
+                      const SnackBar(content: Text('JSON copied')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.copy_rounded),
+                label: const Text('Copy JSON'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _settings(bool wide) => ListView(
     padding: EdgeInsets.only(bottom: wide ? 20 : 104),
     children: [
-      _section('Listening history'),
+      ProfileCard(
+        email: widget.account?.user?.email,
+        preview: widget.preview && _previewSignedIn,
+        onSignOut: widget.preview
+            ? (_previewSignedIn
+                  ? () => setState(() => _previewSignedIn = false)
+                  : null)
+            : (widget.account?.user == null
+                  ? null
+                  : () => widget.account?.signOut()),
+        onOpen: widget.preview
+            ? () => setState(() => _previewSignedIn = true)
+            : (widget.account == null ? null : _openAccount),
+      ),
+      if (widget.preview)
+        PreviewAudioSettings(library: library, dock: _detailDock()),
+      const SettingsLabel('LYRICS & APPEARANCE'),
+      _visualSetting(
+        'blur-lyrics',
+        Icons.blur_on_rounded,
+        'Blur unfocused lyrics',
+        'Dim and soften lines away from the active lyric.',
+      ),
+      if (widget.preview)
+        PreviewAudioSettings(
+          library: library,
+          liveBackground: _liveBackground(),
+          dock: _detailDock(),
+        )
+      else
+        _liveBackground(),
+      if (widget.preview)
+        SettingRow(
+          icon: Icons.download_outlined,
+          title: 'Export Data',
+          description: 'Export the demo library metadata.',
+          value: 'JSON',
+          onTap: _exportPreview,
+        ),
+      const SettingsLabel('LIBRARY & ACCOUNT'),
+      _section('Listening history', subtitle: 'Music you played recently'),
       if (_sync?.active == true)
         if (_sync!.history.isEmpty)
           const ListTile(title: Text('Tracks you play appear here.'))
@@ -1893,18 +2839,7 @@ class _LibraryShellState extends State<LibraryShell> {
                   account.user?.email ?? 'Sign in to keep your listening history and resume playback',
                 ),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () async {
-                  final signedIn = await Navigator.push<bool>(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => AccountPage(account: account),
-                    ),
-                  );
-                  if (mounted && signedIn == true) {
-                    _homeFilter = _HomeFilter.all;
-                    _navigate(_Page.home);
-                  }
-                },
+                onTap: _openAccount,
               ),
             if (widget.accountConfigurationError)
               const ListTile(
@@ -1914,24 +2849,26 @@ class _LibraryShellState extends State<LibraryShell> {
                   'Check the configured server and secure storage.',
                 ),
               ),
-            ListTile(
-              leading: Icon(
-                Icons.dns_outlined,
-                color: Theme.of(context).colorScheme.secondary,
-              ),
-              title: const Text('Personal media server'),
-              subtitle: Text(
-                _onlineSearch.openSubsonic?.config.origin.host ??
-                    'Connect an OpenSubsonic or Navidrome server',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push<void>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => MediaServerPage(search: _onlineSearch),
+            if (!widget.preview)
+              ListTile(
+                leading: Icon(
+                  Icons.dns_outlined,
+                  color: Theme.of(context).colorScheme.secondary,
+                ),
+                title: const Text('Personal media server'),
+                subtitle: Text(
+                  _onlineSearch.openSubsonic?.config.origin.host ??
+                      'Connect an OpenSubsonic or Navidrome server',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        _settingsDetail(MediaServerPage(search: _onlineSearch)),
+                  ),
                 ),
               ),
-            ),
             ListTile(
               leading: const Icon(Icons.create_new_folder_outlined),
               title: const Text('Import local folder'),
@@ -2007,6 +2944,7 @@ class _LibraryShellState extends State<LibraryShell> {
     List<LocalTrack> tracks, {
     required String empty,
     double bottomPadding = 16,
+    SectionHeader? heading,
   }) {
     if (tracks.isEmpty) {
       return Center(
@@ -2022,10 +2960,17 @@ class _LibraryShellState extends State<LibraryShell> {
         ),
       );
     }
-    return ListView.builder(
-      padding: EdgeInsets.only(bottom: bottomPadding),
-      itemCount: tracks.length,
-      itemBuilder: (context, index) => _trackRow(tracks, index),
+    return CustomScrollView(
+      slivers: [
+        if (heading != null) SliverToBoxAdapter(child: heading),
+        SliverPadding(
+          padding: EdgeInsets.only(bottom: bottomPadding),
+          sliver: SliverList.builder(
+            itemCount: tracks.length,
+            itemBuilder: (context, index) => _trackRow(tracks, index),
+          ),
+        ),
+      ],
     );
   }
 
@@ -2036,89 +2981,53 @@ class _LibraryShellState extends State<LibraryShell> {
     ),
   );
 
-  Widget _trackRow(List<LocalTrack> tracks, int index, {bool compact = false}) {
+  Widget _trackRow(
+    List<LocalTrack> tracks,
+    int index, {
+    bool compact = false,
+    String? playlistId,
+  }) {
     final track = tracks[index];
     return ListenableBuilder(
-      listenable: playback,
+      listenable: Listenable.merge([
+        playback,
+        ?_sync,
+        _libraryVersion,
+        _onlineSearch,
+      ]),
       builder: (context, _) {
-        final active = track.id == playback.current?.id;
+        final active =
+            track.id == playback.current?.id &&
+            (playback.playing || playback.player.position > Duration.zero);
         final liked = _isTrackLiked(track);
-        return Padding(
-          padding: EdgeInsets.only(bottom: compact ? 2 : 4),
-          child: Material(
-            color: active
-                ? Theme.of(context).colorScheme.primary.withValues(alpha: .16)
-                : compact
-                ? Colors.transparent
-                : const Color(0x26131b2e),
-            borderRadius: BorderRadius.circular(14),
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              selected: active,
-              dense: compact,
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: compact ? 4 : 10,
-                vertical: compact ? 1 : 2,
+        return SongRow(
+          title: track.title,
+          artist: track.artist.isEmpty ? track.detail : track.artist,
+          compact: compact,
+          active: active,
+          artwork: TrackArtwork(size: 50, path: track.coverPath),
+          onTap: () => _selectTrack(context, tracks, index),
+          actions: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              LikeButton(
+                liked: liked,
+                onPressed: _sync?.status == SyncStatus.revoked
+                    ? null
+                    : () => _toggleTrackLike(track),
               ),
-              leading: TrackArtwork(
-                size: compact ? 48 : 46,
-                path: track.coverPath,
-                radius: 10,
-              ),
-              title: Text(
-                track.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  fontSize: compact ? 15 : 15,
-                  color: Theme.of(context).colorScheme.onSurface,
+              IconButton(
+                tooltip: 'More options for ${track.title}',
+                onPressed: () => _openTrackMenu(
+                  context,
+                  track,
+                  tracks,
+                  index,
+                  playlistId: playlistId,
                 ),
+                icon: const Icon(Icons.more_vert_rounded, size: 20),
               ),
-              subtitle: track.detail.isEmpty
-                  ? null
-                  : Text(
-                      track.detail,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontSize: 13,
-                      ),
-                    ),
-              onTap: () => active
-                  ? playback.toggle()
-                  : playback.playTracks(tracks, index),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: liked ? 'Remove from liked songs' : 'Like song',
-                    onPressed: _sync?.status == SyncStatus.revoked
-                        ? null
-                        : () => _toggleTrackLike(track),
-                    icon: Icon(
-                      liked
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      size: 20,
-                      color: liked
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'More options for ${track.title}',
-                    onPressed: () => _openTrackMenu(track, tracks, index),
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      size: 20,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            ],
           ),
         );
       },
@@ -2131,7 +3040,9 @@ class _LibraryShellState extends State<LibraryShell> {
     _sync?.removeListener(_updateCloud);
     (widget.search ?? _ownedSearch)?.removeListener(_updateCloud);
     _ownedSearch?.dispose();
+    _expandedDock.dispose();
     _libraryVersion.dispose();
+    _searchFocus.dispose();
     _search.dispose();
     super.dispose();
   }

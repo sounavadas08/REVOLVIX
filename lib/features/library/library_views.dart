@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../design_system/liquid_glass.dart';
+import '../../design_system/music_theme.dart';
 import '../playback/playback_controller.dart';
 import 'local_library.dart';
 import 'playlist_sheets.dart';
@@ -18,12 +19,14 @@ class LibraryBrowserView extends StatefulWidget {
     required this.tracks,
     required this.effects,
     required this.buildTrackRow,
+    required this.onOpenCollection,
     required this.onImport,
     required this.onImportFolder,
     required this.importing,
     required this.onLibraryChanged,
     required this.onNotice,
     this.initialTab = LibraryTab.songs,
+    this.portraits = const {},
   });
 
   final LocalLibrary library;
@@ -31,12 +34,19 @@ class LibraryBrowserView extends StatefulWidget {
   final List<LocalTrack> tracks;
   final bool effects;
   final TrackRowBuilder buildTrackRow;
+  final void Function(
+    String name,
+    List<LocalTrack> tracks, {
+    String? playlistId,
+  })
+  onOpenCollection;
   final VoidCallback onImport;
   final VoidCallback onImportFolder;
   final bool importing;
   final VoidCallback onLibraryChanged;
   final void Function(String message) onNotice;
   final LibraryTab initialTab;
+  final Map<String, String> portraits;
 
   @override
   State<LibraryBrowserView> createState() => _LibraryBrowserViewState();
@@ -80,7 +90,15 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
               ),
           ],
         ),
-        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 7, 4, 12),
+          child: Text(switch (_tab) {
+            LibraryTab.songs => 'Songs saved on this device',
+            LibraryTab.albums => 'Your music grouped by release',
+            LibraryTab.artists => 'Artists in your library',
+            LibraryTab.playlists => 'Collections you’ve put together',
+          }, style: MusicTheme.caption(context)),
+        ),
         Expanded(
           child: switch (_tab) {
             LibraryTab.songs => _songsView(),
@@ -170,13 +188,7 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
         final album = albums[i];
         return InkWell(
           borderRadius: BorderRadius.circular(18),
-          onTap: () => _openTrackCollectionSheet(
-            title: album.name,
-            subtitle:
-                '${album.artist} · ${album.tracks.length} ${album.tracks.length == 1 ? 'track' : 'tracks'}',
-            coverPath: album.coverPath,
-            tracks: album.tracks,
-          ),
+          onTap: () => widget.onOpenCollection(album.name, album.tracks),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -241,7 +253,13 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
             horizontal: 6,
             vertical: 4,
           ),
-          leading: TrackArtwork(size: 48, path: artist.coverPath, radius: 24),
+          leading: switch (widget.portraits[artist.name]) {
+            final image? => CircleAvatar(
+              radius: 24,
+              backgroundImage: AssetImage(image),
+            ),
+            null => TrackArtwork(size: 48, path: artist.coverPath, radius: 24),
+          },
           title: Text(
             artist.name,
             style: const TextStyle(fontWeight: FontWeight.w600),
@@ -256,13 +274,7 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
             Icons.chevron_right_rounded,
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
-          onTap: () => _openTrackCollectionSheet(
-            title: artist.name,
-            subtitle:
-                '${artist.tracks.length} ${artist.tracks.length == 1 ? 'track' : 'tracks'}',
-            coverPath: artist.coverPath,
-            tracks: artist.tracks,
-          ),
+          onTap: () => widget.onOpenCollection(artist.name, artist.tracks),
         );
       },
     );
@@ -367,11 +379,11 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
                 controller.dispose();
                 if (updated != null && updated.trim().isNotEmpty && mounted) {
                   widget.library.renamePlaylist(pl.id, updated);
-                  setState(() {});
+                  widget.onLibraryChanged();
                 }
               } else if (action == 'delete') {
                 widget.library.deletePlaylist(pl.id);
-                if (mounted) setState(() {});
+                widget.onLibraryChanged();
               }
             },
             itemBuilder: (_) => const [
@@ -381,110 +393,10 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
           ),
           onTap: () {
             final plTracks = widget.library.playlistTracks(pl.id);
-            _openTrackCollectionSheet(
-              title: pl.name,
-              subtitle:
-                  '${plTracks.length} ${plTracks.length == 1 ? 'track' : 'tracks'}',
-              coverPath: pl.coverPath,
-              tracks: plTracks,
-              playlistId: pl.id,
-            );
+            widget.onOpenCollection(pl.name, plTracks, playlistId: pl.id);
           },
         );
       },
-    );
-  }
-
-  Future<void> _openTrackCollectionSheet({
-    required String title,
-    required String subtitle,
-    required String? coverPath,
-    required List<LocalTrack> tracks,
-    String? playlistId,
-  }) async {
-    await showGlassSheet(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setModalState) {
-          final currentTracks = playlistId != null
-              ? widget.library.playlistTracks(playlistId)
-              : tracks;
-          return SizedBox(
-            height: MediaQuery.sizeOf(context).height * .78,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
-                  child: Row(
-                    children: [
-                      TrackArtwork(size: 64, path: coverPath, radius: 14),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              subtitle,
-                              style: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (currentTracks.isNotEmpty)
-                        FilledButton.icon(
-                          onPressed: () {
-                            Navigator.pop(sheetContext);
-                            widget.playback.playTracks(currentTracks, 0);
-                          },
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          label: const Text('Play'),
-                        ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1, color: Color(0x1fffffff)),
-                Expanded(
-                  child: currentTracks.isEmpty
-                      ? Center(
-                          child: Text(
-                            'No tracks here yet.',
-                            style: TextStyle(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                            ),
-                          ),
-                        )
-                      : ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
-                          itemCount: currentTracks.length,
-                          itemBuilder: (context, i) =>
-                              widget.buildTrackRow(currentTracks, i),
-                        ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
     );
   }
 }

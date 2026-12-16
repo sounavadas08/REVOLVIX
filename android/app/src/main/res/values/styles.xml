@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="revolvix_canvas">#090D16</color>
+    <color name="revolvix_canvas">#151B20</color>
     <style name="LaunchTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/revolvix_canvas</item>
     </style>

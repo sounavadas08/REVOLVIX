@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <application
-        android:label="REVOLVIX"
+        android:label="${revolvixLabel}"
         android:name="${applicationName}"
         android:allowBackup="false"
         android:extractNativeLibs="true"
@@ -34,7 +34,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="revolvix" android:host="auth-callback"/>
+                <data android:scheme="${revolvixAuthScheme}" android:host="auth-callback"/>
             </intent-filter>
         </activity>
         <service

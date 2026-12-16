@@ -43,13 +43,15 @@ class TopFilterChips extends StatelessWidget {
   Widget _buildChip(BuildContext context, String option) {
     final active = selected == option;
     final label = option[0].toUpperCase() + option.substring(1);
+    final colors = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return ChoiceChip(
       padding: const EdgeInsets.symmetric(horizontal: 6),
       labelPadding: const EdgeInsets.symmetric(horizontal: 6),
       label: Text(label),
       selected: active,
       showCheckmark: false,
-      selectedColor: Theme.of(context).colorScheme.primary,
+      selectedColor: dark ? Colors.white : colors.primary,
       onSelected: (_) => onSelected(option),
       backgroundColor: Theme.of(context).colorScheme.onSurface
           .withValues(alpha: .14),
@@ -60,7 +62,7 @@ class TopFilterChips extends StatelessWidget {
       shape: const StadiumBorder(),
       labelStyle: TextStyle(
         color: active
-            ? Theme.of(context).colorScheme.onPrimary
+            ? (dark ? Colors.black : colors.onPrimary)
             : Theme.of(context).colorScheme.onSurface,
         fontWeight: active ? FontWeight.w700 : FontWeight.w500,
         fontSize: 13,

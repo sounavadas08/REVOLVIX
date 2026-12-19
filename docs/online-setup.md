@@ -40,3 +40,11 @@ Use the same two defines for `flutter build windows --release` and `flutter buil
 5. Unlink the second device from **Connected devices**. Confirm that the unlinked device loses sync access and that both devices can still open locally stored audio.
 
 The local verification suite covers the SQL API and Dart sync queue with isolated storage. Running the steps above against an actual Supabase project is the remaining hosted acceptance check.
+
+## December 20 account and history fixes
+
+Use `scripts/build-development.ps1 android` or `scripts/build-development.ps1 windows` to include both account settings from the untracked `.env`; the helper refuses missing configuration. Android uses a debug build; Windows uses a release build.
+
+Apply migrations in filename order after checking the hosted migration list. The December 15 listening-history migration must be present before `202612200002_jiosaavn_history.sql`. `202612200001_avatars.sql` creates the public avatar bucket, restricts writes to the signed-in owner's folder, and limits images to 5 MB. The JioSaavn migration extends checkpoint validation without removing account isolation. No admin credential belongs in an app build.
+
+Verify email confirmation and password recovery redirect settings, then sign into the same account on Android and Windows. Play a JioSaavn track, pause it, and verify that the other device retrieves its checkpoint. Upload and replace an avatar from the account page. The three hosted migrations were deployed on December 20 and a rollback-only database check passed cross-device retrieval/account isolation. Actual email delivery and signed-in app interaction remain to verify.

@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:image_picker/image_picker.dart';
+
 import '../../design_system/liquid_glass.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -290,12 +294,15 @@ class _AccountPageState extends State<AccountPage> {
       SyncStatus.revoked => 'This device was unlinked from sync.',
       SyncStatus.unavailable => 'The server could not provide library sync.',
     };
+    final user = account.user;
+    final avatarUrl = user?.userMetadata?['avatar_url'] as String?;
+    final hasAvatar = avatarUrl != null && avatarUrl.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.account_circle_outlined),
+          leading: _buildAvatarWidget(hasAvatar, avatarUrl),
           title: Text(email ?? 'Signed in'),
         ),
         ListTile(
@@ -447,6 +454,106 @@ class _AccountPageState extends State<AccountPage> {
     _password.dispose();
     _code.dispose();
     super.dispose();
+  }
+
+  Widget _buildAvatarWidget(bool hasAvatar, String? avatarUrl) {
+    return IconButton(
+      icon: hasAvatar
+          ? CircleAvatar(backgroundImage: NetworkImage(avatarUrl!), radius: 24)
+          : const Icon(Icons.account_circle_outlined),
+      onPressed: () => _pickAvatar(context),
+      tooltip: 'Change profile picture',
+    );
+  }
+
+  Future<void> _pickAvatar(BuildContext context) async {
+    try {
+      await _pickAvatarUnchecked(context);
+    } on Exception {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not select or upload this image. Please try again.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickAvatarUnchecked(BuildContext context) async {
+    // Show image source selection dialog
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Change Profile Picture'),
+        content: const Text('Select how you want to set your profile picture:'),
+        actions: [
+          if (Platform.isAndroid)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, 'camera'),
+              child: const Text('Camera'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'gallery'),
+            child: const Text('Gallery'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'none'),
+            child: const Text('Skip'),
+          ),
+        ],
+      ),
+    );
+    if (result != null && result != 'none') {
+      ImagePicker picker = ImagePicker();
+      XFile? pickedImage;
+      if (result == 'camera') {
+        pickedImage = await picker.pickImage(source: ImageSource.camera);
+      } else if (result == 'gallery') {
+        pickedImage = await picker.pickImage(source: ImageSource.gallery);
+      }
+      if (pickedImage != null && mounted) {
+        // Upload the image to Supabase storage, then save its public URL in
+        // user metadata so every device can render it.
+        final fileBytes = await pickedImage.readAsBytes();
+        if (fileBytes.length > 5 * 1024 * 1024) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Choose an image smaller than 5 MB.'),
+              ),
+            );
+          }
+          return;
+        }
+        final fileName =
+            '${account.user?.id ?? 'avatar'}_${DateTime.now().millisecondsSinceEpoch}.jpg';
+        final storagePath = '${account.user!.id}/$fileName';
+        final publicUrl = await account.uploadAvatar(fileBytes, storagePath);
+        if (!context.mounted) return;
+        if (publicUrl == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not upload profile picture')),
+          );
+          return;
+        }
+        final updated = await account.updateUserMetadata({
+          'avatar_url': publicUrl,
+        });
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              updated
+                  ? 'Profile picture updated'
+                  : 'Could not save profile picture. Retry.',
+            ),
+          ),
+        );
+      }
+    }
   }
 }
 

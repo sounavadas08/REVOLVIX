@@ -184,7 +184,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
       }
       if (loaded == null &&
           (_source == 'LRCLIB' ||
-              (_source == 'Automatic' && playback.remoteCurrent != null)) &&
+              _source == 'Automatic') &&
           !widget.preview &&
           mounted &&
           request == _request) {

@@ -30,6 +30,7 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
   await db.exec(await readFile(baseline, 'utf8'));
   await db.exec(await readFile(online, 'utf8'));
   await db.exec(await readFile(new URL('../migrations/202612150001_listening_history.sql', import.meta.url), 'utf8'));
+  await db.exec(await readFile(new URL('../migrations/202612200002_jiosaavn_history.sql', import.meta.url), 'utf8'));
 
   const owner = randomUUID();
   const otherOwner = randomUUID();
@@ -203,6 +204,16 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
     assert.equal((await pull(stranger)).changes.some(row => row.kind === 'resume'), false);
   });
 
+  await suite.test('JioSaavn history is available to the other signed-in device', async () => {
+    const { liked, ...track } = first;
+    const remote = { ...track, track_key: 'jiosaavn:fixture123', position_ms: 34567 };
+    const added = await apply(phone, 'resume', resumeRevision, remote);
+    resumeRevision = added.revision;
+    const rows = (await pull(windows)).changes.filter(change => change.kind === 'resume');
+    assert.equal(rows.some(row => row.data.track_key === remote.track_key && row.data.position_ms === 34567), true);
+    assert.equal((await pull(stranger)).changes.some(row => row.data.track_key === remote.track_key), false);
+  });
+
   await suite.test('revocation clears active leases and disables the bound session', async () => {
     await db.query(`
       insert into public.revolvix_playback_states
@@ -223,7 +234,7 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
     await assert.rejects(register(phone, randomUUID()), { code: '42501' });
     await assert.rejects(register(replacement, phone.device), { code: '42501' });
     await register(replacement);
-    assert.equal((await pull(replacement)).changes.length, 4);
+    assert.equal((await pull(replacement)).changes.length, 5);
     await db.query('delete from auth.sessions where id = $1', [replacement.session]);
     await assert.rejects(pull(replacement), { code: '28000' });
   });

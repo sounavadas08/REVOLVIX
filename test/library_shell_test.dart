@@ -111,6 +111,21 @@ class _FakeAudioPlayer implements AudioPlayer {
   }
 
   @override
+  Future<void> addAudioSource(AudioSource source) async {
+    _sourceCount++;
+  }
+
+  @override
+  Future<void> insertAudioSource(int index, AudioSource source) async {
+    _sourceCount++;
+  }
+
+  @override
+  Future<void> removeAudioSourceAt(int index) async {
+    _sourceCount--;
+  }
+
+  @override
   Future<void> play() async {
     _playing = true;
     _stateController.add(PlayerState(_playing, _processingState));
@@ -187,6 +202,32 @@ class _FakeAudioPlayer implements AudioPlayer {
 }
 
 void main() {
+  test(
+    'adding and removing a queued local song preserves the playing song',
+    () async {
+      final root = await Directory.systemTemp.createTemp('revolvix-queue-');
+      final library = await LocalLibrary.open(root);
+      final playback = PlaybackController(library, player: _FakeAudioPlayer());
+      addTearDown(() async {
+        playback.dispose();
+        library.close();
+        await root.delete(recursive: true);
+      });
+      final source = File('${root.path}/queue.wav');
+      await source.writeAsBytes(testWave());
+      await library.importFiles([XFile(source.path)]);
+      final track = library.tracks().single;
+      await playback.playTracks([track], 0);
+      await playback.addToQueue(track);
+      expect(playback.queue.length, 2);
+      expect(playback.current?.id, track.id);
+      await playback.removeFromQueue(1);
+      expect(playback.queue.length, 1);
+      expect(playback.current?.id, track.id);
+      expect(playback.error, isNull);
+    },
+  );
+
   test('restoring a checkpoint loads the queue paused and keeps guest history private', () async {
     final root = await Directory.systemTemp.createTemp('revolvix-returning-');
     addTearDown(() => root.delete(recursive: true));

@@ -2,6 +2,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:revolvix/features/lyrics/lyrics_service.dart';
 
 void main() {
+  test('lookup accepts plain lyrics and unknown playback duration', () {
+    final result = selectLyricsResults([
+      {'duration': 220, 'syncedLyrics': '', 'plainLyrics': 'Actual lyric line'},
+    ], Duration.zero);
+    expect(result?.isSynced, false);
+    expect(result?.lines.single.text, 'Actual lyric line');
+  });
+  test('lookup rejects a different recording duration', () {
+    expect(
+      selectLyricsResults([
+        {'duration': 300, 'syncedLyrics': '[00:01.00] Different version'},
+      ], const Duration(seconds: 180)),
+      isNull,
+    );
+  });
+
   test('matches song metadata instead of a video channel', () {
     final result = lyricQuery(
       'Atif Aslam - Dil Diyan Gallan (Lyrics) Tiger',

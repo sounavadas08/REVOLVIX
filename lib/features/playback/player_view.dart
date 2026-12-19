@@ -324,6 +324,13 @@ class _PlayerViewState extends State<PlayerScreen> {
   }
 
   void _openLyricsSheet() {
+    // Lyrics open for any active track — local or streaming. LRCLIB lookup
+    // inside LyricsPanel covers remote tracks; the library instance is only
+    // needed for saved/sidecar lyrics and settings.
+    if (!widget.playback.hasTrack) {
+      widget.onNotice?.call('Play a track to view its lyrics.');
+      return;
+    }
     final lib = widget.library;
     if (lib == null) {
       widget.onNotice?.call('Lyrics require an active local library.');
@@ -537,13 +544,14 @@ class _PlayerViewState extends State<PlayerScreen> {
     final track = widget.playback.current;
     final library = widget.library;
     if (track == null || library == null) return;
+    // queueContext: show actions sheet with the current queue entries (or just
+    // the current track if the queue is empty). The sheet may add/remove from
+    // the queue; callers refresh after close.
     await showTrackActionsSheet(
       context,
       track: track,
-      queueContext: widget.playback.queue.isEmpty
-          ? [track]
-          : widget.playback.queue,
-      indexInContext: widget.playback.index ?? 0,
+      queueContext: [track],
+      indexInContext: 0,
       library: library,
       playback: widget.playback,
       isLiked: _currentLiked,
@@ -1307,24 +1315,45 @@ class QueueSheet extends StatelessWidget {
                 onReorderItem: (old, next) =>
                     playback.move(start + old, start + next),
                 itemBuilder: (context, index) {
-                  final track = next[index];
-                  return SongRow(
-                    key: ValueKey((track.id, start + index)),
-                    title: track.title,
-                    artist: track.artist,
-                    artwork: TrackArtwork(size: 44, path: track.coverPath),
-                    onTap: () {
-                      if (!embedded) Navigator.pop(context);
-                      playback.select(start + index);
+                  final entry = next[index];
+                  // Swipe left on a queued track to remove it from the queue.
+                  return Dismissible(
+                    key: ValueKey((entry.id, start + index)),
+                    direction: DismissDirection.endToStart,
+                    onDismissed: (_) {
+                      playback.removeFromQueue(start + index);
                     },
-                    leading: ReorderableDragStartListener(
-                      index: index,
-                      enabled: !playback.busy,
-                      child: const Padding(
-                        padding: EdgeInsets.all(10),
-                        child: Icon(
-                          Icons.drag_indicator_rounded,
-                          semanticLabel: 'Reorder track',
+                    background: Container(
+                      color: const Color(0xFFB3261E),
+                      alignment: Alignment.centerRight,
+                      padding: const EdgeInsets.symmetric(horizontal: 22),
+                      child: const Icon(
+                        Icons.playlist_remove_rounded,
+                        color: Colors.white,
+                      ),
+                    ),
+                    child: SongRow(
+                      key: ValueKey((entry.id, start + index)),
+                      title: entry.title,
+                      artist: entry.artist,
+                      artwork: TrackArtwork(
+                        size: 44,
+                        path: entry.coverPath,
+                        url: entry.coverUrl,
+                      ),
+                      onTap: () {
+                        if (!embedded) Navigator.pop(context);
+                        playback.select(start + index);
+                      },
+                      leading: ReorderableDragStartListener(
+                        index: index,
+                        enabled: !playback.busy,
+                        child: const Padding(
+                          padding: EdgeInsets.all(10),
+                          child: Icon(
+                            Icons.drag_indicator_rounded,
+                            semanticLabel: 'Reorder track',
+                          ),
                         ),
                       ),
                     ),

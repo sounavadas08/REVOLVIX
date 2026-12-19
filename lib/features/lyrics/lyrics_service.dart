@@ -192,23 +192,31 @@ Future<TrackLyrics?> lookupTimedLyrics(
           .timeout(const Duration(seconds: 5)),
     );
     if (data is! List) return null;
-    TrackLyrics? best;
-    var closest = double.infinity;
-    for (final entry in data.whereType<Map>()) {
-      final raw = entry['syncedLyrics'];
-      if (raw is! String || entry['duration'] is! num) continue;
-      final difference = duration == null
-          ? 0.0
-          : ((entry['duration'] as num) - duration.inSeconds).abs().toDouble();
-      if (difference > 12 || difference >= closest) continue;
-      final parsed = parseLyrics(raw, sourceLabel: 'LRCLIB');
-      if (parsed != null && parsed.isSynced) {
-        best = parsed;
-        closest = difference;
-      }
-    }
-    return best;
+    return selectLyricsResults(data, duration);
   } finally {
     client.close(force: true);
   }
+}
+
+TrackLyrics? selectLyricsResults(List data, Duration? duration) {
+  TrackLyrics? best;
+  var closest = double.infinity;
+  for (final entry in data.whereType<Map>()) {
+    final raw =
+        entry['syncedLyrics'] is String &&
+            (entry['syncedLyrics'] as String).trim().isNotEmpty
+        ? entry['syncedLyrics']
+        : entry['plainLyrics'];
+    if (raw is! String || entry['duration'] is! num) continue;
+    final difference = duration == null || duration == Duration.zero
+        ? 0.0
+        : ((entry['duration'] as num) - duration.inSeconds).abs().toDouble();
+    if (difference > 12 || difference >= closest) continue;
+    final parsed = parseLyrics(raw, sourceLabel: 'LRCLIB');
+    if (parsed != null) {
+      best = parsed;
+      closest = difference;
+    }
+  }
+  return best;
 }

@@ -172,7 +172,9 @@ class ProfileCard extends StatelessWidget {
         leading: preview
             ? CircleAvatar(
                 radius: 22,
-                backgroundImage: AssetImage(previewPortraits['Mira Vale']!),
+                backgroundImage: previewPortraits['Mira Vale'] == null
+                    ? null
+                    : AssetImage(previewPortraits['Mira Vale']!),
               )
             : const CircleAvatar(
                 radius: 22,

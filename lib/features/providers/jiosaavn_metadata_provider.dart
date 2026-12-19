@@ -280,12 +280,14 @@ class JioSaavnMetadataProvider
               : String.fromCharCodes(prefix, 4, 8) != 'ftyp')) {
         throw const FormatException('Invalid audio response.');
       }
+      final cover = _artwork(item.artworkUrl);
       return await library.importFiles(
         [XFile(file.path)],
         title: item.title,
         artist: item.artist,
         album: item.album,
         duration: item.duration,
+        cover: cover,
       );
     } finally {
       client.close(force: true);

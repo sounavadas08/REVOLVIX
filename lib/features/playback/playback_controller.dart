@@ -9,6 +9,121 @@ import '../library/local_library.dart';
 import '../providers/provider_contracts.dart';
 import '../online/sync_models.dart';
 
+/// One playable slot in the playback queue: either an imported local file or a
+/// resolved online track.
+sealed class QueueEntry {
+  const QueueEntry();
+
+  String get id;
+  String get title;
+  String get artist;
+  String get subtitle;
+  String? get coverPath;
+  String? get coverUrl;
+  String get formatLabel;
+  Duration? get duration;
+  AudioSource get source;
+}
+
+class LocalQueueEntry extends QueueEntry {
+  const LocalQueueEntry(this.track);
+
+  final LocalTrack track;
+
+  @override
+  String get id => track.id;
+
+  @override
+  String get title => track.title;
+
+  @override
+  String get artist => track.artist;
+
+  @override
+  String get subtitle => track.detail;
+
+  @override
+  String? get coverPath => track.coverPath;
+
+  @override
+  String? get coverUrl => null;
+
+  @override
+  String get formatLabel => track.formatLabel;
+
+  @override
+  Duration? get duration => track.duration;
+
+  @override
+  AudioSource get source {
+    final art = track.coverPath;
+    return AudioSource.file(
+      track.path,
+      tag: MediaItem(
+        id: track.id,
+        title: track.title,
+        artist: track.artist.isEmpty ? null : track.artist,
+        album: track.album.isEmpty ? null : track.album,
+        duration: track.duration,
+        artUri: art == null ? null : Uri.file(art),
+      ),
+    );
+  }
+}
+
+class RemoteQueueEntry extends QueueEntry {
+  const RemoteQueueEntry(this.item, this.resolved);
+
+  final CatalogItem item;
+  final ResolvedPlayback resolved;
+
+  @override
+  String get id => item.key;
+
+  @override
+  String get title => item.title;
+
+  @override
+  String get artist => item.artist;
+
+  @override
+  String get subtitle => item.detail;
+
+  @override
+  String? get coverPath => null;
+
+  @override
+  String? get coverUrl => item.artworkUrl;
+
+  @override
+  String get formatLabel => item.qualityLabel ?? item.source.label;
+
+  @override
+  Duration? get duration => item.duration;
+
+  @override
+  AudioSource get source {
+    final uri = resolved.uri;
+    if (uri == null) {
+      throw StateError('Remote queue entries require a resolved stream URI.');
+    }
+    return AudioSource.uri(
+      uri,
+      headers: resolved.headers.isEmpty ? null : resolved.headers,
+      tag: MediaItem(
+        id: item.key,
+        title: item.title,
+        artist: item.artist.isEmpty ? null : item.artist,
+        album: item.album.isEmpty ? null : item.album,
+        duration: item.duration,
+        artUri: item.artworkUrl == null
+            ? null
+            : Uri.tryParse(item.artworkUrl!),
+      ),
+    );
+  }
+}
+
 class PlaybackController extends ChangeNotifier {
   PlaybackController(this.library, {AudioPlayer? player})
     // Send headers through the native player, avoiding a cleartext loopback proxy on Android.
@@ -22,7 +137,8 @@ class PlaybackController extends ChangeNotifier {
         }
         notifyListeners();
       }),
-      this.player.currentIndexStream.listen((_) {
+      this.player.currentIndexStream.listen((i) {
+        if (i != null) _pending = null;
         if (!_busy) _writePosition();
         notifyListeners();
       }),
@@ -60,7 +176,7 @@ class PlaybackController extends ChangeNotifier {
         _fail();
       } finally {
         _queue = [];
-        _remoteCurrent = null;
+        _pending = null;
         _lastCheckpoint = null;
         _sleepTimer?.cancel();
         _sleepTick?.cancel();
@@ -86,37 +202,40 @@ class PlaybackController extends ChangeNotifier {
   Timer? _sleepTimer;
   Timer? _sleepTick;
   DateTime? _sleepDeadline;
-  List<LocalTrack> _queue = [];
-  CatalogItem? _remoteCurrent;
+  List<QueueEntry> _queue = [];
+  /// Entry loaded or being loaded while `player.currentIndex` does not yet
+  /// reflect the new playlist (transitions, stops, restore).
+  QueueEntry? _pending;
   bool _busy = false;
   bool _disposed = false;
   String? error;
 
-  List<LocalTrack> get queue => List.unmodifiable(_queue);
+  List<QueueEntry> get queue => List.unmodifiable(_queue);
   int? get index => player.currentIndex;
-  LocalTrack? get current {
-    final item = index;
-    return item == null || item < 0 || item >= _queue.length
-        ? null
-        : _queue[item];
+  QueueEntry? get _currentEntry {
+    final i = player.currentIndex;
+    if (i != null && i >= 0 && i < _queue.length) return _queue[i];
+    return _pending;
   }
 
-  CatalogItem? get remoteCurrent => _remoteCurrent;
-  bool get hasTrack => current != null || _remoteCurrent != null;
-  String? get activeId => current?.id ?? _remoteCurrent?.key;
-  String? get activeTitle => current?.title ?? _remoteCurrent?.title;
-  String? get activeArtist => current?.artist ?? _remoteCurrent?.artist;
-  String get activeSubtitle => current?.detail ?? _remoteCurrent?.detail ?? '';
-  String? get activeCoverPath => current?.coverPath;
-  String? get activeCoverUrl =>
-      current == null ? _remoteCurrent?.artworkUrl : null;
-  String get activeFormatLabel {
-    if (current case final track?) return track.formatLabel;
-    if (_remoteCurrent case final remote?) {
-      return remote.qualityLabel ?? remote.source.label;
-    }
-    return 'Standard';
-  }
+  LocalTrack? get current => switch (_currentEntry) {
+    LocalQueueEntry(:final track) => track,
+    _ => null,
+  };
+
+  CatalogItem? get remoteCurrent => switch (_currentEntry) {
+    RemoteQueueEntry(:final item) => item,
+    _ => null,
+  };
+
+  bool get hasTrack => _currentEntry != null;
+  String? get activeId => _currentEntry?.id;
+  String? get activeTitle => _currentEntry?.title;
+  String? get activeArtist => _currentEntry?.artist;
+  String get activeSubtitle => _currentEntry?.subtitle ?? '';
+  String? get activeCoverPath => _currentEntry?.coverPath;
+  String? get activeCoverUrl => _currentEntry?.coverUrl;
+  String get activeFormatLabel => _currentEntry?.formatLabel ?? 'Standard';
 
   bool get hasPrevious => player.hasPrevious;
   bool get hasNext => player.hasNext;
@@ -130,8 +249,7 @@ class PlaybackController extends ChangeNotifier {
   bool get busy => _busy;
   bool get playing =>
       player.playing && player.processingState != ProcessingState.completed;
-  Duration? get duration =>
-      player.duration ?? current?.duration ?? _remoteCurrent?.duration;
+  Duration? get duration => player.duration ?? _currentEntry?.duration;
 
   void setSleepTimer(Duration? duration) {
     _sleepTimer?.cancel();
@@ -175,10 +293,10 @@ class PlaybackController extends ChangeNotifier {
       }
       await player.pause();
       _restoring = !autoplay;
-      _remoteCurrent = null;
-      _queue = List.of(tracks);
+      _queue = [for (final track in tracks) LocalQueueEntry(track)];
+      _pending = _queue[start];
       await player.setAudioSources(
-        tracks.map(_source).toList(),
+        _queue.map((entry) => entry.source).toList(),
         initialIndex: start,
         initialPosition: position,
       );
@@ -200,8 +318,8 @@ class PlaybackController extends ChangeNotifier {
         return;
       }
       final insertAt = ((index ?? -1) + 1).clamp(0, _queue.length);
-      _queue.insert(insertAt, track);
-      await player.insertAudioSource(insertAt, _source(track));
+      _queue.insert(insertAt, LocalQueueEntry(track));
+      await player.insertAudioSource(insertAt, LocalQueueEntry(track).source);
     });
   }
 
@@ -215,11 +333,18 @@ class PlaybackController extends ChangeNotifier {
         error = 'This file is missing. Import it again to restore playback.';
         return;
       }
-      _queue.add(track);
-      await player.addAudioSource(_source(track));
+      _queue.add(LocalQueueEntry(track));
+      await player.addAudioSource(LocalQueueEntry(track).source);
     });
   }
 
+  RemoteQueueEntry? _remoteEntry(CatalogItem item, ResolvedPlayback resolved) {
+    if (resolved.uri == null) return null;
+    return RemoteQueueEntry(item, resolved);
+  }
+
+  /// Starts playing [item] right away, replacing the queue with it. Local
+  /// resolutions (already-downloaded tracks) replay the imported file.
   Future<void> playCatalogItem(
     CatalogItem item,
     ResolvedPlayback resolved, {
@@ -230,8 +355,8 @@ class PlaybackController extends ChangeNotifier {
       await playTracks([local], 0, position: position, autoplay: autoplay);
       return;
     }
-    final uri = resolved.uri;
-    if (uri == null) {
+    final entry = _remoteEntry(item, resolved);
+    if (entry == null) {
       error =
           resolved.unavailableReason ??
           'This track cannot be played on this device.';
@@ -241,24 +366,12 @@ class PlaybackController extends ChangeNotifier {
     await _command(() async {
       _writePosition();
       await player.pause();
-      _queue = [];
       _restoring = !autoplay;
-      _remoteCurrent = item;
-      await player.setAudioSource(
-        AudioSource.uri(
-          uri,
-          headers: resolved.headers.isEmpty ? null : resolved.headers,
-          tag: MediaItem(
-            id: item.key,
-            title: item.title,
-            artist: item.artist.isEmpty ? null : item.artist,
-            album: item.album.isEmpty ? null : item.album,
-            duration: item.duration,
-            artUri: item.artworkUrl == null
-                ? null
-                : Uri.tryParse(item.artworkUrl!),
-          ),
-        ),
+      _queue = [entry];
+      _pending = entry;
+      await player.setAudioSources(
+        [entry.source],
+        initialIndex: 0,
         initialPosition: position,
       );
       if (autoplay) {
@@ -268,20 +381,77 @@ class PlaybackController extends ChangeNotifier {
     });
   }
 
-  AudioSource _source(LocalTrack track) {
-    final art = track.coverPath;
-    return AudioSource.file(
-      track.path,
-      tag: MediaItem(
-        id: track.id,
-        title: track.title,
-        artist: track.artist.isEmpty ? null : track.artist,
-        album: track.album.isEmpty ? null : track.album,
-        duration: track.duration,
-        artUri: art == null ? null : Uri.file(art),
-      ),
-    );
+  /// Inserts a resolved online track after the current one. With nothing
+  /// playing it simply starts the track.
+  Future<void> playNextCatalogItem(
+    CatalogItem item,
+    ResolvedPlayback resolved,
+  ) async {
+    if (resolved.localTrack case final local?) {
+      await playNext(local);
+      return;
+    }
+    final entry = _remoteEntry(item, resolved);
+    if (entry == null) {
+      error =
+          resolved.unavailableReason ??
+          'This track cannot be played on this device.';
+      notifyListeners();
+      return;
+    }
+    if (_queue.isEmpty) {
+      await playCatalogItem(item, resolved);
+      return;
+    }
+    await _command(() async {
+      final insertAt = ((index ?? -1) + 1).clamp(0, _queue.length);
+      _queue.insert(insertAt, entry);
+      await player.insertAudioSource(insertAt, entry.source);
+    });
   }
+
+  /// Appends a resolved online track to the queue. With nothing playing it
+  /// simply starts the track.
+  Future<void> addToQueueCatalogItem(
+    CatalogItem item,
+    ResolvedPlayback resolved,
+  ) async {
+    if (resolved.localTrack case final local?) {
+      await addToQueue(local);
+      return;
+    }
+    final entry = _remoteEntry(item, resolved);
+    if (entry == null) {
+      error =
+          resolved.unavailableReason ??
+          'This track cannot be played on this device.';
+      notifyListeners();
+      return;
+    }
+    if (_queue.isEmpty) {
+      await playCatalogItem(item, resolved);
+      return;
+    }
+    await _command(() async {
+      _queue.add(entry);
+      await player.addAudioSource(entry.source);
+    });
+  }
+
+  /// Removes the queue entry at [position]. Backs the queue sheet's
+  /// swipe-to-remove gesture.
+  Future<void> removeFromQueue(int position) => _command(() async {
+    if (position < 0 || position >= _queue.length) return;
+    if (_queue.length == 1) {
+      _queue = [];
+      _pending = null;
+      await player.stop();
+      await player.clearAudioSources();
+      return;
+    }
+    await player.removeAudioSourceAt(position);
+    _queue.removeAt(position);
+  });
 
   Future<void> toggle() => _command(() async {
     if (!hasTrack) return;
@@ -378,42 +548,43 @@ class PlaybackController extends ChangeNotifier {
 
   void _writePosition() {
     if (_disposed || _switchingProfile || _restoring) return;
-    final track = current;
-    final remote = _remoteCurrent;
-    final position = player.processingState == ProcessingState.completed
+    final entry = _currentEntry;
+    if (entry == null) return;
+    final position =
+        player.processingState == ProcessingState.completed
         ? Duration.zero
         : player.position;
     final save = onCheckpoint;
-    if (save == null) {
-      if (track != null) library.savePosition(track.id, position);
-      return;
-    }
-    // The deployed resume RPC does not accept this preview provider's IDs.
-    if (track == null &&
-        (remote == null || remote.source == ProviderSource.jiosaavn)) {
-      return;
-    }
-    final id = track?.id ?? remote!.historyKey;
-    final marker = (id, position.inMilliseconds);
-    if (marker == _lastCheckpoint) return;
-    _lastCheckpoint = marker;
-    if (track == null &&
-        remote != null &&
-        !RegExp(r'^[A-Za-z0-9_.-]{1,256}$').hasMatch(remote.externalId)) {
-      return;
-    }
-    final meta = track != null
-        ? TrackMetadata.fromLocal(track)
-        : TrackMetadata(
-            key: id,
-            title: remote!.title.trim().isEmpty
+    switch (entry) {
+      case LocalQueueEntry(:final track):
+        if (save == null) {
+          library.savePosition(track.id, position);
+          return;
+        }
+        save(TrackMetadata.fromLocal(track), position);
+      case RemoteQueueEntry(:final item):
+        if (save == null) return;
+        final marker = (item.historyKey, position.inMilliseconds);
+        if (marker == _lastCheckpoint) return;
+        _lastCheckpoint = marker;
+        if (!RegExp(
+          r'^[A-Za-z0-9_.-]{1,256}$',
+        ).hasMatch(item.externalId)) {
+          return;
+        }
+        save(
+          TrackMetadata(
+            key: item.historyKey,
+            title: item.title.trim().isEmpty
                 ? 'Untitled track'
-                : String.fromCharCodes(remote.title.runes.take(512)),
-            artist: String.fromCharCodes(remote.artist.runes.take(512)),
-            album: String.fromCharCodes(remote.album.runes.take(512)),
+                : String.fromCharCodes(item.title.runes.take(512)),
+            artist: String.fromCharCodes(item.artist.runes.take(512)),
+            album: String.fromCharCodes(item.album.runes.take(512)),
             durationMs: duration?.inMilliseconds,
-          );
-    save(meta, position);
+          ),
+          position,
+        );
+    }
   }
 
   @override

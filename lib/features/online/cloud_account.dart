@@ -326,6 +326,44 @@ class CloudAccount extends ChangeNotifier {
     return owner == null ? null : _cache.exportData(owner);
   }
 
+  /// Uploads [fileBytes] to the `avatars` bucket at [storagePath] and returns
+  /// its public URL, or null when the upload failed.
+  Future<String?> uploadAvatar(List<int> fileBytes, String storagePath) async {
+    if (user == null || fileBytes.isEmpty) return null;
+    final storage = Supabase.instance.client.storage;
+    try {
+      await storage
+          .from('avatars')
+          .uploadBinary(
+            storagePath,
+            Uint8List.fromList(fileBytes),
+            fileOptions: FileOptions(
+              contentType:
+                  fileBytes.length > 3 &&
+                      fileBytes[0] == 137 &&
+                      fileBytes[1] == 80
+                  ? 'image/png'
+                  : fileBytes.length > 3 &&
+                        fileBytes[0] == 82 &&
+                        fileBytes[1] == 73
+                  ? 'image/webp'
+                  : 'image/jpeg',
+            ),
+          );
+    } on Exception {
+      return null;
+    }
+    return storage.from('avatars').getPublicUrl(storagePath);
+  }
+
+  Future<bool> updateUserMetadata(Map<String, dynamic> metadata) =>
+      _run(() async {
+        if (user == null) throw const AuthException('Sign in first.');
+        await Supabase.instance.client.auth.updateUser(
+          UserAttributes(data: metadata),
+        );
+      });
+
   Future<bool> deleteAccount() => _run(() async {
     final owner = user?.id;
     if (owner == null) throw const AuthException('Sign in first.');

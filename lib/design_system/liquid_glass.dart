@@ -802,7 +802,7 @@ class TrackArtwork extends StatelessWidget {
                 gaplessPlayback: true,
                 excludeFromSemantics: true,
                 cacheWidth: cacheWidth,
-                errorBuilder: (_, _, _) => fallback,
+                errorBuilder: (_, _, _) => url == null ? fallback : Image.network(url!, fit: BoxFit.cover, cacheWidth: cacheWidth, errorBuilder: (_, _, _) => fallback),
               )
             : url != null
             ? Image.network(

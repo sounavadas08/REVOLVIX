@@ -4,14 +4,14 @@ REVOLVIX is a Flutter music player for Android and Windows. Import your own audi
 
 ## Latest APK and Windows installer
 
-[December 16, 2026 development build](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-16) (0.1.0+1)
+[December 20, 2026 development build](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-20) (0.1.0+1)
 
 | Platform | Download | Build |
 | --- | --- | --- |
-| Android | [app-debug.apk](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-16/app-debug.apk) (249 MiB) | Regular app, debug-signed |
-| Windows x64 | [REVOLVIX-Setup.exe](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-16/REVOLVIX-Setup.exe) (12.4 MiB) | Unsigned installer |
+| Android | [app-debug.apk](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20/app-debug.apk) (285.8 MiB) | Regular app, debug-signed |
+| Windows x64 | [REVOLVIX-Setup.exe](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20/REVOLVIX-Setup.exe) (11.0 MiB) | Unsigned installer |
 
-These builds are for testing. Compare the downloaded file's SHA-256 hash with [SHA256SUMS.txt](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-16/SHA256SUMS.txt).
+These builds are for testing. Compare the downloaded file's SHA-256 hash with [SHA256SUMS.txt](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20/SHA256SUMS.txt).
 
 ## What's new
 
@@ -19,11 +19,11 @@ These builds are for testing. Compare the downloaded file's SHA-256 hash with [S
 - Search by title or artist, play available JioSaavn and YouTube results and reopen saved tracks from the Offline filter.
 - Keep playback controls visible across tabs and follow timed lyrics with adjustable text size.
 
-All 32 Flutter tests passed and analysis found no issues in the extracted source. Live playback and offline saves were tested in the separate Android 15 preview. The regular APK was built only. Windows 11 checks covered audio imports and packaging. Windows audio output and physical Android devices remain unverified. [Verification notes](.planning/phases/07-providers/01-VERIFICATION.md#live-playback-and-offline-saves-16-december-2026)
+35 Flutter tests, 9 isolated database tests and a Windows native playback integration test passed. Android 15 emulator checks covered launch, live JioSaavn shelves and reachable email sign-in. Hosted migrations are deployed; a rollback-only hosted test verified cross-device history retrieval and account isolation. Real email delivery, actual signed-in Android/Windows interaction, physical-phone checks and avatar upload remain to verify. [Verification notes](.planning/phases/07-providers/02-ISSUE-FIXES-VERIFICATION.md)
 
 ## Progress so far
 
-Status reviewed December 20, 2026. The latest published packages are the December 16 development build linked above; they do not include subsequent uncommitted workspace changes.
+Status reviewed December 20, 2026. The latest published packages are the December 20 development build linked above.
 
 | Area | Completed in the development build |
 | --- | --- |
@@ -36,7 +36,7 @@ Status reviewed December 20, 2026. The latest published packages are the Decembe
 | Accounts | Optional email sign-in, secure sessions, linked-device management, export/deletion and implemented favorite/resume sync; hosted verification remains open |
 | Distribution | Android debug APK, Windows x64 installer and published SHA-256 checksums |
 
-Remaining verification includes physical Android devices, Windows audio output, hosted account flows and two-device sync. Spotify integration and the other planned capabilities remain on the [roadmap](.planning/ROADMAP.md). See the [project state](.planning/STATE.md) for the detailed evidence and open work.
+Remaining verification includes physical Android devices, email delivery, profile uploads and syncing through two signed-in apps. Windows native playback and hosted database history checks passed. Spotify integration and the other planned capabilities remain on the [roadmap](.planning/ROADMAP.md). See the [project state](.planning/STATE.md) for the detailed evidence and open work.
 
 ## Search and save music
 
@@ -44,24 +44,17 @@ Both builds support live search. Enter a title or artist and select **JioSaavn**
 
 For eligible tracks, tap the download arrow in Now Playing or choose **Save to offline library** in the three-dot menu. Find saved audio in Library or select **Offline** in Search. Each build keeps its own files in app storage. Uninstalling the app removes that library on Android. Save only recordings you have permission to keep.
 
-## Run the portrait UI preview
+## December 20 fixes
 
-Connect an Android device or start an emulator, then use the project root.
+The latest Android and Windows downloads include account build configuration, local and online queue actions, Android swipe-right queue addition and swipe-left queue removal, automatic lyrics lookup for downloaded tracks, plain-lyrics fallback, profile-image replacement and an artwork-repair action in Profile. Home and empty Search load live JioSaavn suggestions. Demo seeding is retired and demo audio is excluded from the packages.
 
-```powershell
-flutter pub get
-flutter run --dart-define=REVOLVIX_UI_PREVIEW=true
-```
-
-REVOLVIX Preview has its own Android package and library. It opens with 12 short playable demo tracks, original covers, sample lyrics and artist portraits. No account or API key is required. Tap a song or the artwork ring to open Now Playing. Swipe down on the artwork to expand the transport above the tabs. That choice follows you to other tabs and collection pages. Tap the down arrow to return to the compact player. Its artwork ring shows progress, and the adjacent button plays or pauses the track even in Lyrics. In Lyrics, **A** changes text size and **LRC LIB** opens sources and translation.
-
-Run `flutter run` without the preview flag for the regular library. Video cards, quality upgrades, advanced audio preferences and the demo profile are UI examples in the preview. See the [portrait UI guide](.planning/phases/04-ui-foundation/03-UI-SPEC.md).
+Hosted history and avatar migrations are deployed. A rollback-only hosted database check passed cross-device history retrieval and account isolation; actual signed-in Android/Windows interaction remains to verify. See the [issue verification](.planning/phases/07-providers/02-ISSUE-FIXES-VERIFICATION.md).
 
 ## Available in the development build
 
 Import individual tracks on Windows or Android, or scan a selected folder on Windows. Search the local catalog, like recordings, view recent plays and resume the last recording. The player supports queue selection and reordering, seeking, repeat, shuffle, speed and volume. The visual system samples available artwork and offers reduced motion and a lower-effects mode.
 
-The online build supports optional REVOLVIX email accounts, favorite and resume-point sync, and linked-device management. It requires a Supabase project and both migrations. [Online setup](docs/online-setup.md)
+The online build supports optional REVOLVIX email accounts, favorite and resume-point sync, and linked-device management. It requires a configured Supabase project and the migrations. [Online setup](docs/online-setup.md)
 
 Spotify integration, shared playlists, active playback transfer, advanced DSP and the remaining platform features are future phases. See the [roadmap](.planning/ROADMAP.md), [provider policy](docs/provider-policy.md) and [privacy notes](docs/privacy.md).
 

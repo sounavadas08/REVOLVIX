@@ -97,7 +97,6 @@ class _RevolvixAppState extends State<RevolvixApp> {
       throw StateError('Application closed before the library opened.');
     }
     try {
-      if (musicPreview) await populateMusicPreview(library);
       _playback = PlaybackController(library);
       _library = library;
       if (musicPreview) {
@@ -182,10 +181,15 @@ class _RevolvixAppState extends State<RevolvixApp> {
     if (owner != null) {
       playback.onCheckpoint = (track, position) {
         if (_owner != owner) return;
-        final queue = jsonEncode(playback.queue.map((t) => t.id).toList());
-        if (_savedQueue != queue) {
-          _account!.sync.saveQueue(queue);
-          _savedQueue = queue;
+        // Serialize only local track IDs — remote catalog entries are in-session only.
+        final queueIds = jsonEncode(
+            playback.queue
+                .whereType<LocalQueueEntry>()
+                .map((e) => e.track.id)
+                .toList());
+        if (_savedQueue != queueIds) {
+          _account!.sync.saveQueue(queueIds);
+          _savedQueue = queueIds;
         }
         _account!.sync.saveCheckpoint(track, position);
       };

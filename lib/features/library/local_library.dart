@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:crypto/crypto.dart';
@@ -461,6 +463,7 @@ class LocalLibrary {
     String? artist,
     String? album,
     Duration? duration,
+    String? cover,
   }) async {
     final audioDirectory = await Directory(p.join(root.path, 'audio')).create();
     var added = 0;
@@ -475,6 +478,7 @@ class LocalLibrary {
           artist,
           album,
           duration,
+          cover,
         )) {
           added++;
         } else {
@@ -494,6 +498,7 @@ class LocalLibrary {
     String? artist,
     String? album,
     Duration? duration,
+    String? cover,
   ) async {
     final extension = p
         .extension(source.name)
@@ -514,11 +519,18 @@ class LocalLibrary {
       final stagedPath = staged.path;
       final tags = await Isolate.run(() => _readTags(stagedPath));
       final filename = '$id.$extension';
-      final cover = tags?.cover;
-      final coverName = cover == null ? null : '$id.cover';
+      // The download path passes a remote artwork URL; local imports rely on
+      // embedded tags. Both end up written as raw bytes next to the audio.
+      List<int>? coverBytes;
+      if (cover != null) {
+        coverBytes = await _downloadBytes(cover) ?? tags?.cover;
+      } else {
+        coverBytes = tags?.cover;
+      }
+      final coverName = coverBytes != null ? '$id.cover' : null;
       if (coverName != null) {
         await File(p.join(stage.path, coverName))
-            .writeAsBytes(cover!, flush: true);
+            .writeAsBytes(coverBytes!, flush: true);
       }
 
       _db.execute('BEGIN IMMEDIATE');
@@ -576,12 +588,51 @@ class LocalLibrary {
     }
   }
 
+  Future<bool> repairArtwork(LocalTrack track, String? url) async {
+    final bytes = await _downloadBytes(url);
+    if (bytes == null) return false;
+    try {
+      final codec = await ui.instantiateImageCodec(Uint8List.fromList(bytes));
+      codec.dispose();
+      final name = '${track.id}.cover';
+      await File(p.join(root.path, 'audio', name))
+          .writeAsBytes(bytes, flush: true);
+      _db.execute('UPDATE tracks SET cover = ? WHERE id = ?', [name, track.id]);
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+
   void close() => _db.close();
 }
 
 String? _tag(String? value) {
   final trimmed = value?.trim();
   return trimmed == null || trimmed.isEmpty ? null : trimmed;
+}
+
+Future<List<int>?> _downloadBytes(String? url) async {
+  if (url == null) return null;
+  const limit = 16 * 1024 * 1024;
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+  try {
+    final request = await client.getUrl(Uri.parse(url));
+    final response = await request.close().timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200 || response.contentLength > limit) {
+      return null;
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      builder.add(chunk);
+      if (builder.length > limit) return null;
+    }
+    return builder.takeBytes();
+  } catch (_) {
+    return null;
+  } finally {
+    client.close(force: true);
+  }
 }
 
 typedef _Tags = ({

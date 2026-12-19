@@ -727,7 +727,9 @@ class _LibraryShellState extends State<LibraryShell> {
         if (widget.preview && _previewSignedIn)
           CircleAvatar(
             radius: 17,
-            backgroundImage: AssetImage(previewPortraits['Mira Vale']!),
+            backgroundImage: previewPortraits['Mira Vale'] == null
+                ? null
+                : AssetImage(previewPortraits['Mira Vale']!),
           )
         else
           const CircleAvatar(
@@ -2412,6 +2414,7 @@ class _LibraryShellState extends State<LibraryShell> {
       final history = _recentSearches;
       return CustomScrollView(
         slivers: [
+          if (!widget.preview) SliverToBoxAdapter(child: _catalogShelves(wide)),
           if (history.isNotEmpty || _searchFocus.hasFocus) ...[
             SliverToBoxAdapter(
               child: SectionHeader(
@@ -2541,6 +2544,75 @@ class _LibraryShellState extends State<LibraryShell> {
     );
   }
 
+  bool _repairingArtwork = false;
+  Future<void> _repairArtwork() async {
+    if (_repairingArtwork) return;
+    setState(() => _repairingArtwork = true);
+    var repaired = 0;
+    try {
+      final provider = JioSaavnMetadataProvider();
+      for (final track in _tracks) {
+        final results = await provider.search('${track.title} ${track.artist}');
+        final match = results.items
+            .where(
+              (item) =>
+                  findBestLocalMatch(item, [track]).confidence ==
+                      MatchConfidence.exact ||
+                  findBestLocalMatch(item, [track]).confidence ==
+                      MatchConfidence.high,
+            )
+            .firstOrNull;
+        if (match != null &&
+            await library.repairArtwork(track, match.artworkUrl)) {
+          repaired++;
+        }
+        if (!mounted) return;
+      }
+      _libraryVersion.value++;
+      _notice('Updated artwork for $repaired songs.');
+    } on Exception {
+      if (mounted) {
+        _notice('Artwork lookup failed. Check your connection and retry.');
+      }
+    } finally {
+      if (mounted) setState(() => _repairingArtwork = false);
+    }
+  }
+
+  Future<void> _queueOnline(CatalogItem item) async {
+    try {
+      final resolved = await _onlineSearch.resolveItem(item, _tracks);
+      if (!mounted) return;
+      await playback.addToQueueCatalogItem(item, resolved);
+      if (mounted) _notice(playback.error ?? 'Added ${item.title} to queue.');
+    } on Exception {
+      if (mounted) _notice('Could not add this song to the queue. Try again.');
+    }
+  }
+
+  Widget _queueSwipe(String key, Widget child, Future<void> Function() add) {
+    if (!Platform.isAndroid) return child;
+    return Dismissible(
+      key: ValueKey(key),
+      direction: DismissDirection.startToEnd,
+      background: const ColoredBox(
+        color: Color(0xff176943),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: EdgeInsets.all(20),
+            child: Icon(Icons.add_to_queue),
+          ),
+        ),
+      ),
+      confirmDismiss: (_) async {
+        await add();
+        return false;
+      },
+      child: child,
+    );
+  }
+
   Widget _catalogRow(CatalogItem item) {
     final match = findBestLocalMatch(item, _tracks);
     final localMatch =
@@ -2585,91 +2657,107 @@ class _LibraryShellState extends State<LibraryShell> {
       if (item.variant != RecordingVariant.studio) item.variant.label,
       if (item.duration case final dur?) formatPosition(dur),
     ];
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 5),
-      child: Material(
-        color: active
-            ? Theme.of(context).colorScheme.primary.withValues(alpha: .16)
-            : const Color(0x44131b2e),
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: ListTile(
-          selected: active,
-          leading: TrackArtwork(
-            size: 46,
-            path: localMatch?.coverPath,
-            url: item.artworkUrl,
-            radius: 10,
-          ),
-          title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: Text(
-            metaParts.join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+    return _queueSwipe(
+      item.key,
+      Padding(
+        padding: const EdgeInsets.only(bottom: 5),
+        child: Material(
+          color: active
+              ? Theme.of(context).colorScheme.primary.withValues(alpha: .16)
+              : const Color(0x44131b2e),
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: ListTile(
+            selected: active,
+            leading: TrackArtwork(
+              size: 46,
+              path: localMatch?.coverPath,
+              url: item.artworkUrl,
+              radius: 10,
             ),
-          ),
-          onTap: officialLink != null && !item.streamable
-              ? openOfficial
-              : () => _playOnlineItem(item),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_resolvingKey == item.key)
-                const SizedBox.square(
-                  dimension: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else if (officialLink != null && !item.streamable)
-                IconButton(
-                  tooltip: 'Open on $officialDestination',
-                  icon: const Icon(Icons.open_in_new),
-                  onPressed: openOfficial,
-                )
-              else if (localMatch != null || item.streamable)
-                IconButton(
-                  tooltip: localMatch != null ? 'Play offline copy' : 'Play',
-                  onPressed: () => _playOnlineItem(item),
-                  icon: Icon(
-                    Icons.play_arrow_rounded,
-                    color: Theme.of(context).colorScheme.primary,
+            title: Text(
+              item.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              metaParts.join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            onTap: officialLink != null && !item.streamable
+                ? openOfficial
+                : () => _playOnlineItem(item),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (localMatch != null || item.streamable)
+                  IconButton(
+                    tooltip: 'Add to queue',
+                    icon: const Icon(Icons.add_to_queue),
+                    onPressed: () => _queueOnline(item),
                   ),
-                )
-              else
-                IconButton(
-                  tooltip: 'Find full track',
-                  icon: const Icon(Icons.search_rounded),
-                  onPressed: () => _playOnlineItem(item),
-                ),
-              if (officialLink != null && item.streamable && !item.downloadable)
-                IconButton(
-                  tooltip: 'Open on $officialDestination',
-                  icon: const Icon(Icons.open_in_new),
-                  onPressed: openOfficial,
-                ),
-              if (localMatch == null && item.downloadable)
-                IconButton(
-                  tooltip: 'Download offline',
-                  onPressed: downloading
-                      ? null
-                      : () => _downloadOnlineItem(item),
-                  icon: downloading
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator.adaptive(
-                            strokeWidth: 2,
+                if (_resolvingKey == item.key)
+                  const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else if (officialLink != null && !item.streamable)
+                  IconButton(
+                    tooltip: 'Open on $officialDestination',
+                    icon: const Icon(Icons.open_in_new),
+                    onPressed: openOfficial,
+                  )
+                else if (localMatch != null || item.streamable)
+                  IconButton(
+                    tooltip: localMatch != null ? 'Play offline copy' : 'Play',
+                    onPressed: () => _playOnlineItem(item),
+                    icon: Icon(
+                      Icons.play_arrow_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  )
+                else
+                  IconButton(
+                    tooltip: 'Find full track',
+                    icon: const Icon(Icons.search_rounded),
+                    onPressed: () => _playOnlineItem(item),
+                  ),
+                if (officialLink != null &&
+                    item.streamable &&
+                    !item.downloadable)
+                  IconButton(
+                    tooltip: 'Open on $officialDestination',
+                    icon: const Icon(Icons.open_in_new),
+                    onPressed: openOfficial,
+                  ),
+                if (localMatch == null && item.downloadable)
+                  IconButton(
+                    tooltip: 'Download offline',
+                    onPressed: downloading
+                        ? null
+                        : () => _downloadOnlineItem(item),
+                    icon: downloading
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator.adaptive(
+                              strokeWidth: 2,
+                            ),
+                          )
+                        : Icon(
+                            Icons.download_rounded,
+                            color: Theme.of(context).colorScheme.secondary,
                           ),
-                        )
-                      : Icon(
-                          Icons.download_rounded,
-                          color: Theme.of(context).colorScheme.secondary,
-                        ),
-                ),
-            ],
+                  ),
+              ],
+            ),
           ),
         ),
       ),
+      () => _queueOnline(item),
     );
   }
 
@@ -2805,6 +2893,13 @@ class _LibraryShellState extends State<LibraryShell> {
           value: 'JSON',
           onTap: _exportPreview,
         ),
+      SettingRow(
+        icon: Icons.image_outlined,
+        title: 'Repair song artwork',
+        description: 'Fetch matching JioSaavn covers for your library.',
+        value: _repairingArtwork ? 'Working…' : 'Repair',
+        onTap: _repairArtwork,
+      ),
       const SettingsLabel('LIBRARY & ACCOUNT'),
       _section('Listening history', subtitle: 'Music you played recently'),
       if (_sync?.active == true)
@@ -3000,35 +3095,44 @@ class _LibraryShellState extends State<LibraryShell> {
             track.id == playback.current?.id &&
             (playback.playing || playback.player.position > Duration.zero);
         final liked = _isTrackLiked(track);
-        return SongRow(
-          title: track.title,
-          artist: track.artist.isEmpty ? track.detail : track.artist,
-          compact: compact,
-          active: active,
-          artwork: TrackArtwork(size: 50, path: track.coverPath),
-          onTap: () => _selectTrack(context, tracks, index),
-          actions: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              LikeButton(
-                liked: liked,
-                onPressed: _sync?.status == SyncStatus.revoked
-                    ? null
-                    : () => _toggleTrackLike(track),
-              ),
-              IconButton(
-                tooltip: 'More options for ${track.title}',
-                onPressed: () => _openTrackMenu(
-                  context,
-                  track,
-                  tracks,
-                  index,
-                  playlistId: playlistId,
+        return _queueSwipe(
+          track.id,
+          SongRow(
+            title: track.title,
+            artist: track.artist.isEmpty ? track.detail : track.artist,
+            compact: compact,
+            active: active,
+            artwork: TrackArtwork(size: 50, path: track.coverPath),
+            onTap: () => _selectTrack(context, tracks, index),
+            actions: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LikeButton(
+                  liked: liked,
+                  onPressed: _sync?.status == SyncStatus.revoked
+                      ? null
+                      : () => _toggleTrackLike(track),
                 ),
-                icon: const Icon(Icons.more_vert_rounded, size: 20),
-              ),
-            ],
+                IconButton(
+                  tooltip: 'More options for ${track.title}',
+                  onPressed: () => _openTrackMenu(
+                    context,
+                    track,
+                    tracks,
+                    index,
+                    playlistId: playlistId,
+                  ),
+                  icon: const Icon(Icons.more_vert_rounded, size: 20),
+                ),
+              ],
+            ),
           ),
+          () async {
+            await playback.addToQueue(track);
+            if (mounted) {
+              _notice(playback.error ?? 'Added ${track.title} to queue.');
+            }
+          },
         );
       },
     );

@@ -941,7 +941,7 @@ void main() {
         ),
         itunes: ItunesPreviewProvider(
           client: _FakeHttpClient(
-            (_, _) => (status: 200, body: '{"results":[]}'),
+            (_, _) => fail('Apple Music must not be queried'),
           ),
         ),
         musicBrainz: MusicBrainzProvider(

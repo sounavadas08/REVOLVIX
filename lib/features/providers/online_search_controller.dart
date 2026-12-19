@@ -53,6 +53,7 @@ class OnlineSearchController extends ChangeNotifier {
   Future<List<CatalogItem>> collectionTracks(SaavnCollection collection) =>
       _jiosaavn.collectionTracks(collection);
 
+  Future<SearchResults> searchSaavn(String query) => _jiosaavn.search(query);
   final JioSaavnMetadataProvider _jiosaavn;
   final AudiusProvider _audius;
   final InternetArchiveProvider _internetArchive;
@@ -236,7 +237,6 @@ class OnlineSearchController extends ChangeNotifier {
         _youtube,
         _audius,
         _internetArchive,
-        _itunes,
       ],
     ];
     if (providers.isEmpty) {
@@ -371,15 +371,9 @@ class OnlineSearchController extends ChangeNotifier {
     String effectiveQuery,
     List<CatalogItem> items,
   ) {
-    // Suppress metadata-only duplicates when a provider has the recording.
-    final playable = items.where((item) => item.streamable).toList();
     final deduped = <String, ({CatalogItem item, double score})>{};
     for (final item in items) {
-      if (item.source == ProviderSource.itunes &&
-          item.artist.trim().isNotEmpty &&
-          playable.any((track) => sameCatalogRecording(item, track))) {
-        continue;
-      }
+      if (item.source == ProviderSource.itunes) continue;
       final rawScore = scoreCatalogRelevance(rawQuery, item);
       final correctedScore = rawQuery == effectiveQuery
           ? rawScore
@@ -425,7 +419,6 @@ class OnlineSearchController extends ChangeNotifier {
       ?_openSubsonic,
       _audius,
       _internetArchive,
-      _itunes,
     ];
     for (final provider in providers) {
       if (!key.startsWith('${provider.source.name}:')) continue;

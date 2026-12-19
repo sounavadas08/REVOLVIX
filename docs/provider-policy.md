@@ -2,6 +2,17 @@
 
 Documentation reviewed on 13 December 2026. The endpoint findings below are based on official references. Live Spotify requests require a registered app and eligible test account.
 
+## Personal playlist import
+
+For local testing on Android and Windows, run `scripts/build-development.ps1 android -PersonalSpotify` or `scripts/build-development.ps1 windows -PersonalSpotify` with the existing Supabase build settings. Default builds hide the importer. An optional public `SPOTIFY_CLIENT_ID` in the untracked .env enables it and skips the ID prompt. Keep client secrets out of the app.
+
+1. In the [Spotify Dashboard](https://developer.spotify.com/dashboard), register the Web API app and add `http://127.0.0.1:8000/callback` as a redirect URI. [Spotify allows the loopback port to vary for PKCE](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri).
+2. Open Home, select Log in to Spotify and enter the app's public Client ID. Finish authorization in your browser and return to REVOLVIX. The importer reads the profile and pages through current playlists. Refresh reloads the list.
+3. Choose Import on a playlist you own. This sends titles and primary artist names to JioSaavn. Followed lists link to Spotify. Episodes, local files, missing entries and uncertain matches are skipped. The saved copy keeps the playlist ID, name, skipped count and ordered JioSaavn matches on this device per REVOLVIX profile. Reimport to update it. Playback resolves JioSaavn audio only.
+4. Disconnect ends the local session. Tokens stay in memory and expire with the session. Remove saved copies separately using the minus button. Revoke access in [Spotify account settings](https://www.spotify.com/account/apps/).
+
+This is a personal test feature. Public distribution remains pending review under the [Spotify Developer Policy](https://developer.spotify.com/policy), including its own-playlist transfer exception and restrictions on integrations with other services.
+
 ## Spotify release decision
 
 Keep Spotify access disabled in the multi-provider REVOLVIX build pending written confirmation and approval for the intended integration. Business tier approval covers the integration submitted for review. Spotify separately limits integration with streams or content from other services, including lyrics, and requires written permission for experiences that reproduce core Spotify functionality. Its commercial streaming restrictions also apply to integrations that control background Spotify playback. Local audio, authorized personal-server playback, and independently recorded REVOLVIX listening activity can proceed without Spotify. A distinct non-streaming companion for approved account and playlist operations, or explicit user-directed transfer of metadata from their own playlists, are options to submit for review. [Spotify Developer Policy](https://developer.spotify.com/personal/documentation/policy) · [Spotify Developer Terms](https://developer.spotify.com/personal/documentation/terms)

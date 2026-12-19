@@ -2,6 +2,10 @@
 
 REVOLVIX is a Flutter music player for Android and Windows. Import your own audio, search online catalogs and keep eligible tracks in a local library for offline playback.
 
+## Personal playlist imports
+
+Search on main no longer queries Apple Music. The [personal Spotify import build](docs/provider-policy.md#personal-playlist-import) lists your playlists after browser sign-in. Choose Import on one you own to save matching JioSaavn songs locally. The December 20 playlist binaries below predate this feature.
+
 ## Latest APK and Windows installer
 
 [December 20, 2026 playlist update](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-20-playlists) (0.1.0+1)

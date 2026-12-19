@@ -1,5 +1,7 @@
 # Project state
 
+20 December 2026. [Personal Spotify import](phases/07-providers/04-SPOTIFY-IMPORT.md) and removal of Apple Music from search. Live OAuth and public release remain pending.
+
 20 December 2026 playlist update. [Playlist verification](phases/07-providers/03-PLAYLIST-VERIFICATION.md): full ordered queues for local/online collections, replacement when starting another playlist, and header play/pause with restart from track one at 0:00. 40 Flutter tests and the expanded Android 15 emulator/Windows native queue tests passed. Android and Windows builds are in .final. Playlist release: build-2026-12-20-playlists.
 
 20 December 2026. [Eight-issue fixes](phases/07-providers/02-ISSUE-FIXES-VERIFICATION.md) are implemented locally with fresh Android/Windows packages in .final. Hosted listening_history, avatars and jiosaavn_history migrations are now deployed to the configured project. A rollback-only hosted test verified Android-to-Windows checkpoint/history retrieval and cross-account isolation. 35 Flutter tests, 9 isolated database tests and Windows native playback previously passed. Actual email delivery, signed-in app-to-app sync and profile upload remain interactive checks. The December 20 development release pairs the new APK and Windows installer with SHA-256 checksums.

@@ -12,6 +12,7 @@ import '../design_system/liquid_glass.dart';
 import '../design_system/music_components.dart';
 import '../design_system/music_theme.dart';
 import 'music_settings.dart';
+import 'playlist_import.dart';
 import 'music_preview.dart';
 import 'music_search.dart';
 import '../features/library/library_views.dart';
@@ -1111,7 +1112,10 @@ class _LibraryShellState extends State<LibraryShell> {
           if (!mounted || request != _playRequest || owner != _sync?.owner) {
             throw Exception('Playlist request changed');
           }
-          return _onlineSearch.resolveItem(song, _tracks);
+          return _onlineSearch.resolveItem(
+            song,
+            id.startsWith('import:') ? const [] : _tracks,
+          );
         },
       );
       if (!mounted || request != _playRequest || owner != _sync?.owner) return;
@@ -1134,6 +1138,35 @@ class _LibraryShellState extends State<LibraryShell> {
     }
     final tracks = _onlineSearch.collectionTracks(item);
     final id = 'jiosaavn:${item.kind}:${item.id}';
+    await _showSaavnSongs(
+      id,
+      item.title,
+      tracks,
+      page: item.page,
+      cover: item.artworkUrl,
+    );
+  }
+
+  Widget get _imports => PlaylistImports(
+    key: ValueKey(_sync?.owner),
+    owner: _sync?.owner,
+    library: library,
+    search: _onlineSearch.searchSaavn,
+    onOpen: (id, title, songs) => _showSaavnSongs(
+      id,
+      title,
+      Future.value(songs),
+      cover: songs.first.artworkUrl,
+    ),
+  );
+
+  Future<void> _showSaavnSongs(
+    String id,
+    String title,
+    Future<List<CatalogItem>> tracks, {
+    Uri? page,
+    String? cover,
+  }) async {
     await showGlassSheet(
       context: context,
       isScrollControlled: true,
@@ -1146,12 +1179,8 @@ class _LibraryShellState extends State<LibraryShell> {
             return Column(
               children: [
                 ListTile(
-                  leading: TrackArtwork(
-                    size: 46,
-                    url: item.artworkUrl,
-                    radius: 8,
-                  ),
-                  title: Text(item.title),
+                  leading: TrackArtwork(size: 46, url: cover, radius: 8),
+                  title: Text(title),
                   subtitle: const Text('JioSaavn'),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1161,14 +1190,15 @@ class _LibraryShellState extends State<LibraryShell> {
                         () => _playCollection(songs, 0, id),
                         enabled: songs.isNotEmpty,
                       ),
-                      IconButton(
-                        tooltip: 'Open on JioSaavn',
-                        icon: const Icon(Icons.open_in_new),
-                        onPressed: () => launchUrl(
-                          item.page,
-                          mode: LaunchMode.externalApplication,
+                      if (page != null)
+                        IconButton(
+                          tooltip: 'Open on JioSaavn',
+                          icon: const Icon(Icons.open_in_new),
+                          onPressed: () => launchUrl(
+                            page,
+                            mode: LaunchMode.externalApplication,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -1280,6 +1310,7 @@ class _LibraryShellState extends State<LibraryShell> {
               ? 'Your likes and saved collections'
               : 'Saved on this device',
         ),
+        if (!widget.preview && spotifyImportEnabled) _imports,
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: CoverCard(
@@ -1719,6 +1750,7 @@ class _LibraryShellState extends State<LibraryShell> {
       return ListView(
         padding: EdgeInsets.only(bottom: wide ? 20 : 104),
         children: [
+          if (!widget.preview && spotifyImportEnabled) _imports,
           if (!widget.preview) _catalogShelves(wide),
           _section('Genre playlists', subtitle: 'Browse by style'),
           _genrePlaylists(genres),

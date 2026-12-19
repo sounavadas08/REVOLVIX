@@ -411,11 +411,13 @@ class MusicDetailPage extends StatelessWidget {
     required this.title,
     required this.body,
     this.dock,
+    this.titleAction,
   });
 
   final String title;
   final Widget body;
   final Widget? dock;
+  final Widget? titleAction;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -426,6 +428,7 @@ class MusicDetailPage extends StatelessWidget {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
+      actions: [?titleAction],
       backgroundColor: Theme.of(context).colorScheme.surface,
       surfaceTintColor: Colors.transparent,
     ),

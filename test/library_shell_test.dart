@@ -202,6 +202,132 @@ class _FakeAudioPlayer implements AudioPlayer {
 }
 
 void main() {
+  group('playlist playback', () {
+    late Directory root;
+    late LocalLibrary library;
+    late PlaybackController playback;
+    CatalogItem song(String id) => CatalogItem(
+      source: ProviderSource.jiosaavn,
+      externalId: id,
+      title: id,
+      artist: 'Fixture',
+      streamable: true,
+    );
+    Future<ResolvedPlayback> resolve(CatalogItem item) async =>
+        ResolvedPlayback(
+          uri: Uri.parse('https://example.invalid/${item.externalId}.m4a'),
+        );
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('revolvix-playlist-');
+      library = await LocalLibrary.open(root);
+      playback = PlaybackController(library, player: _FakeAudioPlayer());
+    });
+    tearDown(() async {
+      playback.dispose();
+      library.close();
+      await root.delete(recursive: true);
+    });
+    test(
+      'selected song queues the complete collection in order and advances',
+      () async {
+        await playback.playCatalogPlaylist(
+          [song('one'), song('two'), song('three')],
+          1,
+          playlistId: 'A',
+          resolve: resolve,
+        );
+        expect(playback.queue.map((e) => e.id), [
+          'jiosaavn:one',
+          'jiosaavn:two',
+          'jiosaavn:three',
+        ]);
+        expect(playback.index, 1);
+        await playback.next();
+        expect(playback.activeId, 'jiosaavn:three');
+      },
+    );
+    test(
+      'another playlist replaces the queue even when the song overlaps',
+      () async {
+        await playback.playCatalogPlaylist(
+          [song('one'), song('two')],
+          0,
+          playlistId: 'A',
+          resolve: resolve,
+        );
+        await playback.seek(const Duration(seconds: 5));
+        await playback.playCatalogPlaylist(
+          [song('one'), song('three')],
+          0,
+          playlistId: 'B',
+          resolve: resolve,
+        );
+        expect(playback.queue.map((e) => e.id), [
+          'jiosaavn:one',
+          'jiosaavn:three',
+        ]);
+        expect(playback.activePlaylistId, 'B');
+        expect(playback.player.position, Duration.zero);
+        await playback.next();
+        expect(playback.activeId, 'jiosaavn:three');
+      },
+    );
+    test('a slow old playlist cannot replace a newer playlist', () async {
+      final delayed = Completer<ResolvedPlayback>();
+      final old = playback.playCatalogPlaylist(
+        [song('old')],
+        0,
+        playlistId: 'old',
+        resolve: (_) => delayed.future,
+      );
+      await playback.playCatalogPlaylist(
+        [song('new')],
+        0,
+        playlistId: 'new',
+        resolve: resolve,
+      );
+      delayed.complete(await resolve(song('old')));
+      await old;
+      expect(playback.activePlaylistId, 'new');
+      expect(playback.queue.single.id, 'jiosaavn:new');
+      expect(playback.loadingPlaylistId, isNull);
+    });
+    test(
+      'unavailable neighbors are omitted without changing selected song',
+      () async {
+        final skipped = await playback.playCatalogPlaylist(
+          [song('bad'), song('two'), song('three')],
+          1,
+          playlistId: 'A',
+          resolve: (item) => item.externalId == 'bad'
+              ? Future.value(const ResolvedPlayback())
+              : resolve(item),
+        );
+        expect(skipped, 1);
+        expect(playback.index, 0);
+        expect(playback.activeId, 'jiosaavn:two');
+        expect(playback.queue.length, 2);
+      },
+    );
+    test('an unavailable selected song preserves existing playback', () async {
+      await playback.playCatalogPlaylist(
+        [song('one')],
+        0,
+        playlistId: 'A',
+        resolve: resolve,
+      );
+      await playback.playCatalogPlaylist(
+        [song('bad')],
+        0,
+        playlistId: 'B',
+        resolve: (_) => Future.value(const ResolvedPlayback()),
+      );
+      expect(playback.activePlaylistId, 'A');
+      expect(playback.queue.single.id, 'jiosaavn:one');
+      expect(playback.error, isNotNull);
+    });
+  });
+
   test(
     'adding and removing a queued local song preserves the playing song',
     () async {
@@ -674,6 +800,28 @@ void main() {
       await tap(find.text('Playlists'));
       await tap(find.text('Evenings'));
       expectDock();
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('Play playlist from beginning'));
+        while (playback.busy) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(playback.playing, isTrue);
+      await playback.seek(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip('Pause playlist'));
+      expect(playback.playing, isFalse);
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('Play playlist from beginning'));
+        while (playback.busy) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(playback.player.position, Duration.zero);
+      expect(playback.index, 0);
+
       await tap(find.byTooltip('More options for Sunset'));
       await tap(find.text('Remove from this playlist'));
       expect(library.playlistTracks(list.id), isEmpty);

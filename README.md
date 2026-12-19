@@ -4,22 +4,25 @@ REVOLVIX is a Flutter music player for Android and Windows. Import your own audi
 
 ## Latest APK and Windows installer
 
-[December 20, 2026 development build](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-20) (0.1.0+1)
+[December 20, 2026 playlist update](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-20-playlists) (0.1.0+1)
 
 | Platform | Download | Build |
 | --- | --- | --- |
-| Android | [app-debug.apk](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20/app-debug.apk) (285.8 MiB) | Regular app, debug-signed |
-| Windows x64 | [REVOLVIX-Setup.exe](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20/REVOLVIX-Setup.exe) (11.0 MiB) | Unsigned installer |
+| Android | [app-debug.apk](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20-playlists/app-debug.apk) (285.8 MiB) | Regular app, debug-signed |
+| Windows x64 | [REVOLVIX-Setup.exe](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20-playlists/REVOLVIX-Setup.exe) (11.0 MiB) | Unsigned installer |
 
-These builds are for testing. Compare the downloaded file's SHA-256 hash with [SHA256SUMS.txt](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20/SHA256SUMS.txt).
+These builds are for testing. Compare the downloaded file's SHA-256 hash with [SHA256SUMS.txt](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20-playlists/SHA256SUMS.txt).
 
 ## What's new
+
+- Playing a playlist song queues the full playlist in order from that selection. Starting another playlist replaces the previous queue, even when the song appears in both.
+- Use the play/pause button beside the playlist name. Play starts at the first song at 0:00; Pause stops playback. Browsing another playlist leaves current playback running until you select a song or press Play.
 
 - Browse trending music, charts, new releases and editorial playlists on Home. Open an album or playlist to see its tracks in order.
 - Search by title or artist, play available JioSaavn and YouTube results and reopen saved tracks from the Offline filter.
 - Keep playback controls visible across tabs and follow timed lyrics with adjustable text size.
 
-35 Flutter tests, 9 isolated database tests and a Windows native playback integration test passed. Android 15 emulator checks covered launch, live JioSaavn shelves and reachable email sign-in. Hosted migrations are deployed; a rollback-only hosted test verified cross-device history retrieval and account isolation. Real email delivery, actual signed-in Android/Windows interaction, physical-phone checks and avatar upload remain to verify. [Verification notes](.planning/phases/07-providers/02-ISSUE-FIXES-VERIFICATION.md)
+40 Flutter tests, 9 isolated database tests and Android 15/Windows native playlist playback tests passed. Android 15 emulator checks covered launch, live JioSaavn shelves and reachable email sign-in. Hosted migrations are deployed; a rollback-only hosted test verified cross-device history retrieval and account isolation. Real email delivery, actual signed-in Android/Windows interaction, physical-phone checks and avatar upload remain to verify. [Playlist verification](.planning/phases/07-providers/03-PLAYLIST-VERIFICATION.md)
 
 ## Progress so far
 

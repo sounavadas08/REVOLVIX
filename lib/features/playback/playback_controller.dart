@@ -116,9 +116,7 @@ class RemoteQueueEntry extends QueueEntry {
         artist: item.artist.isEmpty ? null : item.artist,
         album: item.album.isEmpty ? null : item.album,
         duration: item.duration,
-        artUri: item.artworkUrl == null
-            ? null
-            : Uri.tryParse(item.artworkUrl!),
+        artUri: item.artworkUrl == null ? null : Uri.tryParse(item.artworkUrl!),
       ),
     );
   }
@@ -163,6 +161,8 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> resetProfile() {
     _switchingProfile = true;
+    _playlistRequest++;
+    _loadingPlaylistId = null;
     onCheckpoint = null;
     _reset = _reset.then((_) async {
       await _commandDone?.future;
@@ -175,6 +175,9 @@ class PlaybackController extends ChangeNotifier {
       } on Exception {
         _fail();
       } finally {
+        _playlistRequest++;
+        _loadingPlaylistId = null;
+        _activePlaylistId = null;
         _queue = [];
         _pending = null;
         _lastCheckpoint = null;
@@ -203,6 +206,12 @@ class PlaybackController extends ChangeNotifier {
   Timer? _sleepTick;
   DateTime? _sleepDeadline;
   List<QueueEntry> _queue = [];
+  String? _activePlaylistId;
+  String? get activePlaylistId => _activePlaylistId;
+  String? _loadingPlaylistId;
+  String? get loadingPlaylistId => _loadingPlaylistId;
+  int _playlistRequest = 0;
+
   /// Entry loaded or being loaded while `player.currentIndex` does not yet
   /// reflect the new playlist (transitions, stops, restore).
   QueueEntry? _pending;
@@ -283,18 +292,45 @@ class PlaybackController extends ChangeNotifier {
     int start, {
     Duration position = Duration.zero,
     bool autoplay = true,
+    String? playlistId,
+  }) => playQueue(
+    [for (final track in tracks) LocalQueueEntry(track)],
+    start,
+    position: position,
+    autoplay: autoplay,
+    playlistId: playlistId,
+  );
+
+  Future<void> playQueue(
+    List<QueueEntry> entries,
+    int start, {
+    Duration position = Duration.zero,
+    bool autoplay = true,
+    String? playlistId,
   }) async {
-    if (_busy || start < 0 || start >= tracks.length) return;
+    _playlistRequest++;
+    _loadingPlaylistId = null;
+    if (_busy ||
+        _disposed ||
+        _switchingProfile ||
+        start < 0 ||
+        start >= entries.length) {
+      return;
+    }
     await _command(() async {
       _writePosition();
-      if (!await File(tracks[start].path).exists()) {
+      final selected = entries[start];
+      if (selected is LocalQueueEntry &&
+          !await File(selected.track.path).exists()) {
         error = 'This file is missing. Import it again to restore playback.';
         return;
       }
       await player.pause();
       _restoring = !autoplay;
-      _queue = [for (final track in tracks) LocalQueueEntry(track)];
+      _queue = List.of(entries);
+      _activePlaylistId = playlistId;
       _pending = _queue[start];
+      if (playlistId != null) await player.setShuffleModeEnabled(false);
       await player.setAudioSources(
         _queue.map((entry) => entry.source).toList(),
         initialIndex: start,
@@ -305,6 +341,70 @@ class PlaybackController extends ChangeNotifier {
         _play();
       }
     });
+  }
+
+  /// Resolve a collection with bounded concurrency, preserving its order.
+  /// A newer playback request invalidates this work before it can replace a queue.
+  Future<int> playCatalogPlaylist(
+    List<CatalogItem> items,
+    int start, {
+    required String playlistId,
+    required Future<ResolvedPlayback> Function(CatalogItem) resolve,
+  }) async {
+    if (_disposed ||
+        _busy ||
+        _switchingProfile ||
+        start < 0 ||
+        start >= items.length) {
+      return 0;
+    }
+    final request = ++_playlistRequest;
+    _loadingPlaylistId = playlistId;
+    notifyListeners();
+    final entries = List<QueueEntry?>.filled(items.length, null);
+    Future<void> load(int i) async {
+      try {
+        final result = await resolve(items[i]);
+        if (result.localTrack case final local?) {
+          entries[i] = LocalQueueEntry(local);
+        } else if (result.isPlayable && result.uri != null) {
+          entries[i] = RemoteQueueEntry(items[i], result);
+        }
+      } on Exception {
+        /* Unavailable neighbors are omitted, in order. */
+      }
+    }
+
+    try {
+      await load(start);
+      if (_disposed || request != _playlistRequest) return 0;
+      if (entries[start] == null) {
+        error = 'This playlist song is unavailable. Choose another song.';
+        return 0;
+      }
+      var next = 0;
+      Future<void> worker() async {
+        while (!_disposed &&
+            request == _playlistRequest &&
+            next < items.length) {
+          final i = next++;
+          if (i != start) await load(i);
+        }
+      }
+
+      await Future.wait(List.generate(4, (_) => worker()));
+      if (_disposed || request != _playlistRequest) return 0;
+      final playable = entries.whereType<QueueEntry>().toList();
+      final selectedIndex = entries.take(start).whereType<QueueEntry>().length;
+      await playQueue(playable, selectedIndex, playlistId: playlistId);
+      return items.length - playable.length;
+    } finally {
+      if (!_disposed &&
+          (request == _playlistRequest || _loadingPlaylistId == null)) {
+        _loadingPlaylistId = null;
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> playNext(LocalTrack track) async {
@@ -363,22 +463,7 @@ class PlaybackController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await _command(() async {
-      _writePosition();
-      await player.pause();
-      _restoring = !autoplay;
-      _queue = [entry];
-      _pending = entry;
-      await player.setAudioSources(
-        [entry.source],
-        initialIndex: 0,
-        initialPosition: position,
-      );
-      if (autoplay) {
-        _writePosition();
-        _play();
-      }
-    });
+    await playQueue([entry], 0, position: position, autoplay: autoplay);
   }
 
   /// Inserts a resolved online track after the current one. With nothing
@@ -443,6 +528,7 @@ class PlaybackController extends ChangeNotifier {
   Future<void> removeFromQueue(int position) => _command(() async {
     if (position < 0 || position >= _queue.length) return;
     if (_queue.length == 1) {
+      _activePlaylistId = null;
       _queue = [];
       _pending = null;
       await player.stop();
@@ -550,8 +636,7 @@ class PlaybackController extends ChangeNotifier {
     if (_disposed || _switchingProfile || _restoring) return;
     final entry = _currentEntry;
     if (entry == null) return;
-    final position =
-        player.processingState == ProcessingState.completed
+    final position = player.processingState == ProcessingState.completed
         ? Duration.zero
         : player.position;
     final save = onCheckpoint;
@@ -567,9 +652,7 @@ class PlaybackController extends ChangeNotifier {
         final marker = (item.historyKey, position.inMilliseconds);
         if (marker == _lastCheckpoint) return;
         _lastCheckpoint = marker;
-        if (!RegExp(
-          r'^[A-Za-z0-9_.-]{1,256}$',
-        ).hasMatch(item.externalId)) {
+        if (!RegExp(r'^[A-Za-z0-9_.-]{1,256}$').hasMatch(item.externalId)) {
           return;
         }
         save(

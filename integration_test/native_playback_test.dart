@@ -47,7 +47,28 @@ void main() {
           .firstWhere((index) => index == 1)
           .timeout(const Duration(seconds: 5));
       expect(playback.index, 1);
+      await playback.player.playerStateStream
+          .firstWhere((state) => state.playing)
+          .timeout(const Duration(seconds: 5));
       expect(playback.playing, isTrue);
+      final tracks = library.tracks();
+      await playback.playTracks(tracks, 0, playlistId: 'native-playlist-A');
+      expect(playback.queue.length, 2);
+      await playback.next();
+      await playback.player.currentIndexStream
+          .firstWhere((index) => index == 1)
+          .timeout(const Duration(seconds: 5));
+      expect(playback.current?.id, tracks[1].id);
+      await playback.playTracks(
+        [tracks[1]],
+        0,
+        playlistId: 'native-playlist-B',
+      );
+      expect(playback.activePlaylistId, 'native-playlist-B');
+      expect(playback.queue.length, 1);
+      expect(playback.index, 0);
+      expect(playback.player.position.inMilliseconds, lessThan(500));
+      expect(playback.error, isNull);
       await playback.player.stop();
     },
   );

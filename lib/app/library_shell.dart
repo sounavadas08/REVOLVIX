@@ -304,15 +304,18 @@ class _LibraryShellState extends State<LibraryShell> {
     List<LocalTrack> tracks,
     int index, {
     bool lyrics = false,
+    String? collectionId,
   }) async {
     if (playback.busy || _playerOpen) return;
     final track = tracks[index];
-    final active = playback.current?.id == track.id;
+    final active =
+        playback.current?.id == track.id &&
+        (collectionId == null || playback.activePlaylistId == collectionId);
     if (!_mobile && !lyrics) {
       if (active) {
         await playback.toggle();
       } else {
-        await playback.playTracks(tracks, index);
+        await playback.playTracks(tracks, index, playlistId: collectionId);
       }
       return;
     }
@@ -321,7 +324,12 @@ class _LibraryShellState extends State<LibraryShell> {
     if (_resolvingKey != null) setState(() => _resolvingKey = null);
     FocusManager.instance.primaryFocus?.unfocus();
     if (!active) {
-      await playback.playTracks(tracks, index, autoplay: !lyrics);
+      await playback.playTracks(
+        tracks,
+        index,
+        autoplay: !lyrics,
+        playlistId: collectionId,
+      );
     } else if (!lyrics && !playback.playing) {
       await playback.toggle();
     }
@@ -1053,76 +1061,154 @@ class _LibraryShellState extends State<LibraryShell> {
     );
   }
 
+  Widget _playlistButton(
+    String id,
+    VoidCallback start, {
+    bool enabled = true,
+  }) => ListenableBuilder(
+    listenable: playback,
+    builder: (_, _) {
+      final loading = playback.loadingPlaylistId == id;
+      final playing = playback.activePlaylistId == id && playback.playing;
+      return IconButton(
+        tooltip: playing ? 'Pause playlist' : 'Play playlist from beginning',
+        onPressed: !enabled || loading || playback.busy
+            ? null
+            : () {
+                if (playing) {
+                  unawaited(playback.toggle());
+                } else {
+                  start();
+                }
+              },
+        icon: loading
+            ? const SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Icon(
+                playing
+                    ? Icons.pause_circle_filled_rounded
+                    : Icons.play_circle_fill_rounded,
+              ),
+      );
+    },
+  );
+
+  Future<void> _playCollection(
+    List<CatalogItem> songs,
+    int start,
+    String id,
+  ) async {
+    final request = ++_playRequest;
+    final owner = _sync?.owner;
+    try {
+      final skipped = await playback.playCatalogPlaylist(
+        songs,
+        start,
+        playlistId: id,
+        resolve: (song) async {
+          if (!mounted || request != _playRequest || owner != _sync?.owner) {
+            throw Exception('Playlist request changed');
+          }
+          return _onlineSearch.resolveItem(song, _tracks);
+        },
+      );
+      if (!mounted || request != _playRequest || owner != _sync?.owner) return;
+      if (playback.error != null) {
+        _notice(playback.error!);
+      } else if (skipped > 0) {
+        _notice('Skipped $skipped unavailable playlist songs.');
+      }
+    } on Exception {
+      if (mounted && request == _playRequest) {
+        _notice('Could not load this playlist. Try again.');
+      }
+    }
+  }
+
   Future<void> _openCollection(SaavnCollection item) async {
     if (item.song case final song?) {
       await _playOnlineItem(song);
       return;
     }
     final tracks = _onlineSearch.collectionTracks(item);
+    final id = 'jiosaavn:${item.kind}:${item.id}';
     await showGlassSheet(
       context: context,
       isScrollControlled: true,
       builder: (sheetContext) => SizedBox(
         height: MediaQuery.sizeOf(sheetContext).height * .73,
-        child: Column(
-          children: [
-            ListTile(
-              leading: TrackArtwork(size: 46, url: item.artworkUrl, radius: 8),
-              title: Text(item.title),
-              subtitle: const Text('JioSaavn'),
-              trailing: IconButton(
-                tooltip: 'Open on JioSaavn',
-                icon: const Icon(Icons.open_in_new),
-                onPressed: () =>
-                    launchUrl(item.page, mode: LaunchMode.externalApplication),
-              ),
-            ),
-            Expanded(
-              child: FutureBuilder<List<CatalogItem>>(
-                future: tracks,
-                builder: (context, snapshot) {
-                  final songs = snapshot.data;
-                  if (songs == null) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (songs.isEmpty) {
-                    return const Center(
-                      child: Text('The track list is unavailable.'),
-                    );
-                  }
-                  return ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-                    itemCount: songs.length,
-                    itemBuilder: (_, index) {
-                      final song = songs[index];
-                      return ListTile(
-                        leading: TrackArtwork(
-                          size: 44,
-                          url: song.artworkUrl,
-                          radius: 8,
+        child: FutureBuilder<List<CatalogItem>>(
+          future: tracks,
+          builder: (_, snapshot) {
+            final songs = snapshot.data ?? const <CatalogItem>[];
+            return Column(
+              children: [
+                ListTile(
+                  leading: TrackArtwork(
+                    size: 46,
+                    url: item.artworkUrl,
+                    radius: 8,
+                  ),
+                  title: Text(item.title),
+                  subtitle: const Text('JioSaavn'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _playlistButton(
+                        id,
+                        () => _playCollection(songs, 0, id),
+                        enabled: songs.isNotEmpty,
+                      ),
+                      IconButton(
+                        tooltip: 'Open on JioSaavn',
+                        icon: const Icon(Icons.open_in_new),
+                        onPressed: () => launchUrl(
+                          item.page,
+                          mode: LaunchMode.externalApplication,
                         ),
-                        title: Text(
-                          song.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: snapshot.connectionState != ConnectionState.done
+                      ? const Center(child: CircularProgressIndicator())
+                      : songs.isEmpty
+                      ? const Center(
+                          child: Text('The track list is unavailable.'),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+                          itemCount: songs.length,
+                          itemBuilder: (_, index) {
+                            final song = songs[index];
+                            return ListTile(
+                              leading: TrackArtwork(
+                                size: 44,
+                                url: song.artworkUrl,
+                                radius: 8,
+                              ),
+                              title: Text(
+                                song.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                song.artist,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: const Icon(Icons.play_arrow_rounded),
+                              onTap: () => _playCollection(songs, index, id),
+                            );
+                          },
                         ),
-                        subtitle: Text(
-                          song.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: const Icon(Icons.play_arrow_rounded),
-                        onTap: () {
-                          Navigator.pop(sheetContext);
-                          unawaited(_playOnlineItem(song));
-                        },
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1492,12 +1578,27 @@ class _LibraryShellState extends State<LibraryShell> {
     List<LocalTrack> initialTracks, {
     String? playlistId,
   }) {
+    final collectionId =
+        'local:${playlistId ?? '$name:${initialTracks.map((t) => t.id).join()}'}';
     FocusManager.instance.primaryFocus?.unfocus();
     Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (page) => MusicDetailPage(
           title: name,
+          titleAction: ValueListenableBuilder<int>(
+            valueListenable: _libraryVersion,
+            builder: (_, _, _) {
+              final tracks = playlistId == null
+                  ? initialTracks
+                  : library.playlistTracks(playlistId);
+              return _playlistButton(
+                collectionId,
+                () => playback.playTracks(tracks, 0, playlistId: collectionId),
+                enabled: tracks.isNotEmpty,
+              );
+            },
+          ),
           dock: _detailDock(),
           body: ValueListenableBuilder<int>(
             valueListenable: _libraryVersion,
@@ -1522,7 +1623,11 @@ class _LibraryShellState extends State<LibraryShell> {
                           Center(
                             child: FilledButton.icon(
                               icon: const Icon(Icons.play_arrow_rounded),
-                              onPressed: () => _selectTrack(page, tracks, 0),
+                              onPressed: () => playback.playTracks(
+                                tracks,
+                                0,
+                                playlistId: collectionId,
+                              ),
                               label: Text(
                                 'Play ${tracks.length} ${tracks.length == 1 ? 'track' : 'tracks'}',
                               ),
@@ -1538,8 +1643,12 @@ class _LibraryShellState extends State<LibraryShell> {
                   ),
                   SliverList.builder(
                     itemCount: tracks.length,
-                    itemBuilder: (_, index) =>
-                        _trackRow(tracks, index, playlistId: playlistId),
+                    itemBuilder: (_, index) => _trackRow(
+                      tracks,
+                      index,
+                      playlistId: playlistId,
+                      collectionId: collectionId,
+                    ),
                   ),
                   const SliverToBoxAdapter(child: SizedBox(height: 16)),
                 ],
@@ -1746,6 +1855,7 @@ class _LibraryShellState extends State<LibraryShell> {
     List<LocalTrack> contextTracks,
     int index, {
     String? playlistId,
+    String? collectionId,
   }) => showTrackActionsSheet(
     source,
     playlistId: playlistId,
@@ -1756,9 +1866,15 @@ class _LibraryShellState extends State<LibraryShell> {
     playback: playback,
     isLiked: _isTrackLiked(track),
     onToggleLike: () => _toggleTrackLike(track),
-    onOpenLyrics: () =>
-        _selectTrack(source, contextTracks, index, lyrics: true),
-    onPlay: () => _selectTrack(source, contextTracks, index),
+    onOpenLyrics: () => _selectTrack(
+      source,
+      contextTracks,
+      index,
+      lyrics: true,
+      collectionId: collectionId,
+    ),
+    onPlay: () =>
+        _selectTrack(source, contextTracks, index, collectionId: collectionId),
     onLibraryChanged: _refreshTracks,
     onNotice: _notice,
   );
@@ -1965,13 +2081,30 @@ class _LibraryShellState extends State<LibraryShell> {
       shrinkWrap: true,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
-        _section(
-          title,
-          subtitle: tracks.isEmpty
-              ? 'Suggested songs'
-              : 'Songs in this collection',
+        Row(
+          children: [
+            Expanded(
+              child: _section(
+                title,
+                subtitle: tracks.isEmpty
+                    ? 'Suggested songs'
+                    : 'Songs in this collection',
+              ),
+            ),
+            _playlistButton(
+              'genre:$title',
+              () => playback.playTracks(tracks, 0, playlistId: 'genre:$title'),
+              enabled: tracks.isNotEmpty,
+            ),
+          ],
         ),
-        if (tracks.isNotEmpty) _trackRows(tracks),
+        if (tracks.isNotEmpty)
+          Column(
+            children: [
+              for (var index = 0; index < tracks.length; index++)
+                _trackRow(tracks, index, collectionId: 'genre:$title'),
+            ],
+          ),
         for (final (song, artist) in suggestions)
           ListTile(
             title: Text(song),
@@ -3081,6 +3214,7 @@ class _LibraryShellState extends State<LibraryShell> {
     int index, {
     bool compact = false,
     String? playlistId,
+    String? collectionId,
   }) {
     final track = tracks[index];
     return ListenableBuilder(
@@ -3103,7 +3237,12 @@ class _LibraryShellState extends State<LibraryShell> {
             compact: compact,
             active: active,
             artwork: TrackArtwork(size: 50, path: track.coverPath),
-            onTap: () => _selectTrack(context, tracks, index),
+            onTap: () => _selectTrack(
+              context,
+              tracks,
+              index,
+              collectionId: collectionId,
+            ),
             actions: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -3121,6 +3260,7 @@ class _LibraryShellState extends State<LibraryShell> {
                     tracks,
                     index,
                     playlistId: playlistId,
+                    collectionId: collectionId,
                   ),
                   icon: const Icon(Icons.more_vert_rounded, size: 20),
                 ),

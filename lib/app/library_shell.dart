@@ -113,6 +113,9 @@ class _LibraryShellState extends State<LibraryShell> {
   @override
   void initState() {
     super.initState();
+    if (Platform.isWindows) {
+      FocusManager.instance.addEarlyKeyEventHandler(_desktopKeys);
+    }
     _searchFocus.addListener(_updateSearchFocus);
     _searchOwner = _sync?.owner;
     _sync?.addListener(_updateCloud);
@@ -146,6 +149,49 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   void _updateSearchFocus() => setState(() {});
+
+  // Handle transport before focused buttons consume Space as ActivateIntent.
+  KeyEventResult _desktopKeys(KeyEvent event) {
+    if (!mounted || event is KeyUpEvent) return KeyEventResult.ignored;
+    final keys = HardwareKeyboard.instance;
+    final focus = FocusManager.instance.primaryFocus?.context;
+    final editing =
+        focus?.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (const SingleActivator(LogicalKeyboardKey.space).accepts(event, keys) &&
+        !editing &&
+        playback.hasTrack) {
+      if (event is KeyDownEvent) unawaited(playback.toggle());
+      return KeyEventResult.handled;
+    }
+    if (const SingleActivator(
+      LogicalKeyboardKey.keyK,
+      control: true,
+    ).accepts(event, keys)) {
+      if (event is KeyDownEvent) {
+        final shell = ModalRoute.of(context);
+        if (shell != null && !shell.isCurrent) {
+          if (editing) return KeyEventResult.ignored;
+          Navigator.of(context).popUntil((route) => route == shell);
+        }
+        _focusSearch();
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _focusSearch() {
+    _navigate(_Page.search);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _page != _Page.search) return;
+      _searchFocus.requestFocus();
+      _search.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _search.text.length,
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   void _refreshTracks() {
     _libraryVersion.value++;
@@ -469,9 +515,9 @@ class _LibraryShellState extends State<LibraryShell> {
         bindings: {
           const SingleActivator(LogicalKeyboardKey.keyO, control: true):
               _import,
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
-              _navigate(_Page.search),
-          if (_page != _Page.search)
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+              _focusSearch,
+          if (!Platform.isWindows && _page != _Page.search)
             const SingleActivator(LogicalKeyboardKey.space): playback.toggle,
         },
         child: Focus(
@@ -3376,6 +3422,9 @@ class _LibraryShellState extends State<LibraryShell> {
 
   @override
   void dispose() {
+    if (Platform.isWindows) {
+      FocusManager.instance.removeEarlyKeyEventHandler(_desktopKeys);
+    }
     _searchDebounce?.cancel();
     _sync?.removeListener(_updateCloud);
     (widget.search ?? _ownedSearch)?.removeListener(_updateCloud);

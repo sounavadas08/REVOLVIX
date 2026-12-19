@@ -1,5 +1,7 @@
 # Project state
 
+20 December 2026. [Playback controls](phases/02-native-foundation/02-CONTROLS-VERIFICATION.md) cover Windows Space and Ctrl+K plus Android headset handling. Both native tests and 49 Flutter tests passed. Physical earphone verification remains open.
+
 20 December 2026. [Interface motion](phases/04-ui-foundation/05-MOTION-VERIFICATION.md) adds bundled Lottie transport, activity and like animations, smoother navigation and interactive cover gestures. All 49 Flutter tests and both native transport rendering tests passed. Local personal builds are in .final.
 
 20 December 2026. [Liquid glass](phases/04-ui-foundation/04-GLASS-VERIFICATION.md) adds three quality settings and a renderer fallback. 45 Flutter tests and native rendering checks passed on Android and Windows. Configured personal builds and dock previews are in .final.

@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -208,7 +208,11 @@ class _PlaylistImportsState extends State<PlaylistImports>
         else if (lists == null)
           ListTile(
             leading: const Icon(Icons.playlist_add),
-            title: const Text('Log in to Spotify'),
+            title: const Text(
+              spotifyClientId == ''
+                  ? 'Log in to Spotify'
+                  : 'Continue with Spotify',
+            ),
             subtitle: const Text(
               'Find your playlists and import matching JioSaavn songs.',
             ),

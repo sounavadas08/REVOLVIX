@@ -1,6 +1,6 @@
 # Project state
 
-20 December 2026. [Personal Spotify import](phases/07-providers/04-SPOTIFY-IMPORT.md) and removal of Apple Music from search. Live OAuth and public release remain pending.
+20 December 2026. [Personal Spotify import](phases/07-providers/04-SPOTIFY-IMPORT.md) and removal of Apple Music from search. Both local packages include the shared public Client ID. Android reached Spotify login. Live consent, playlist retrieval and public release remain pending.
 
 20 December 2026 playlist update. [Playlist verification](phases/07-providers/03-PLAYLIST-VERIFICATION.md): full ordered queues for local/online collections, replacement when starting another playlist, and header play/pause with restart from track one at 0:00. 40 Flutter tests and the expanded Android 15 emulator/Windows native queue tests passed. Android and Windows builds are in .final. Playlist release: build-2026-12-20-playlists.
 

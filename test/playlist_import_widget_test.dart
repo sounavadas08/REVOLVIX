@@ -54,6 +54,11 @@ void main() {
       await tester.tap(find.text('My transfer'));
       expect(opened?.source, ProviderSource.jiosaavn);
       expect(opened?.externalId, '2');
+      if (spotifyClientId.isNotEmpty) {
+        expect(find.text('Continue with Spotify'), findsOneWidget);
+        expect(find.text('Public Client ID'), findsNothing);
+        return;
+      }
       await tester.tap(find.text('Log in to Spotify'));
       await tester.pumpAndSettle();
       expect(find.text('Public Client ID'), findsOneWidget);

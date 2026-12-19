@@ -6,4 +6,10 @@
 - Flutter analysis reported only the existing avoid_print info in the untracked fixture generator.
 - Personal Windows x64 release and NSIS installer built. The installed Windows app was already running and was left alone.
 - Personal Android debug APK built and installed on emulator-5554, Android 15 API 35 x86_64. Verified Home shows Log in to Spotify and the setup dialog opens. No physical phone used.
-- The local public Client ID was blank. Live OAuth, account permissions and playback after a real transfer remain unverified. The personal binaries remain local in .final. Public builds omit the importer by default.
+- The initial build used a blank Client ID to test manual setup.
+
+## Configured personal builds
+
+The shared public Client ID is configured in the ignored .env file. All 43 tests passed with the configured ID. Analysis still reported only the untracked fixture generator info. The Windows release payload and Android APK both contain the ID and Continue with Spotify label. NSIS produced .final/REVOLVIX-Personal-Setup.exe and the Android build produced .final/REVOLVIX-Personal.apk.
+
+On emulator-5554, tapping Continue with Spotify opened Spotify's login page without a developer prompt. No credentials were entered. Live consent, playlist retrieval, playback after transfer and Windows interactive sign-in remain unverified. Packages are local only.

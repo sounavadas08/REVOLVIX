@@ -2,7 +2,7 @@
 
 REVOLVIX is a Flutter music player for Android and Windows. Import your own audio, search online catalogs and keep eligible tracks in a local library for offline playback.
 
-## Latest downloads
+## Latest APK and Windows installer
 
 [December 16, 2026 development build](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-16) (0.1.0+1)
 
@@ -20,6 +20,23 @@ These builds are for testing. Compare the downloaded file's SHA-256 hash with [S
 - Keep playback controls visible across tabs and follow timed lyrics with adjustable text size.
 
 All 32 Flutter tests passed and analysis found no issues in the extracted source. Live playback and offline saves were tested in the separate Android 15 preview. The regular APK was built only. Windows 11 checks covered audio imports and packaging. Windows audio output and physical Android devices remain unverified. [Verification notes](.planning/phases/07-providers/01-VERIFICATION.md#live-playback-and-offline-saves-16-december-2026)
+
+## Progress so far
+
+Status reviewed December 20, 2026. The latest published packages are the December 16 development build linked above; they do not include subsequent uncommitted workspace changes.
+
+| Area | Completed in the development build |
+| --- | --- |
+| Local library | User-selected audio imports, Windows folder scanning, favorites, recent plays and offline library access |
+| Playback | Persistent mini-player, queue editing, seek, repeat, shuffle, speed and volume controls |
+| Discovery | Live JioSaavn Home shelves, album and playlist track lists, ranked catalog search and YouTube search |
+| Offline music | Saving eligible tracks from the player and reopening downloaded audio |
+| Interface | Portrait Home, Search, Library and Profile views, light/dark themes and expanded Now Playing |
+| Lyrics | Timed lyrics, adjustable text size, LRCLIB lookup and local lyric import/editing |
+| Accounts | Optional email sign-in, secure sessions, linked-device management, export/deletion and implemented favorite/resume sync; hosted verification remains open |
+| Distribution | Android debug APK, Windows x64 installer and published SHA-256 checksums |
+
+Remaining verification includes physical Android devices, Windows audio output, hosted account flows and two-device sync. Spotify integration and the other planned capabilities remain on the [roadmap](.planning/ROADMAP.md). See the [project state](.planning/STATE.md) for the detailed evidence and open work.
 
 ## Search and save music
 

@@ -183,8 +183,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
         );
       }
       if (loaded == null &&
-          (_source == 'LRCLIB' ||
-              _source == 'Automatic') &&
+          (_source == 'LRCLIB' || _source == 'Automatic') &&
           !widget.preview &&
           mounted &&
           request == _request) {
@@ -574,6 +573,7 @@ class _LyricsPanelState extends State<LyricsPanel> {
         child: LiquidGlassContainer(
           effects: widget.effects,
           radius: 24,
+          strength: .5,
           child: TextButton.icon(
             onPressed: _openSourcePicker,
             iconAlignment: IconAlignment.end,

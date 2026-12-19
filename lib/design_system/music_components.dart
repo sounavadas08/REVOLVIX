@@ -340,6 +340,7 @@ class NavBar extends StatelessWidget {
     radius: MusicTheme.panel,
     effects: effects,
     blurSigma: MusicTheme.blur,
+    strength: 1,
     padding: const EdgeInsets.all(4),
     child: SizedBox(
       height: 48,
@@ -387,8 +388,14 @@ class NavBar extends StatelessWidget {
                                     : destinations[index].icon,
                                 color: selected == index
                                     ? scheme.primary
-                                    : scheme.onSurfaceVariant,
+                                    : scheme.onSurface.withValues(alpha: .88),
                                 size: 22,
+                                shadows: [
+                                  Shadow(
+                                    color: scheme.surface.withValues(alpha: .8),
+                                    blurRadius: 5,
+                                  ),
+                                ],
                               ),
                             ),
                           ),

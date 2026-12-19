@@ -426,6 +426,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(Theme.of(tester.element(toggle)).colorScheme.surface, expected);
     }
+    final quality = find.byType(DropdownButton<GlassQuality>);
+    await Scrollable.ensureVisible(tester.element(quality), alignment: .5);
+    await tester.pumpAndSettle();
+    for (final mode in [GlassQuality.ultra, GlassQuality.performance]) {
+      await tester.tap(quality);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(mode.label).last);
+      await tester.pumpAndSettle();
+      expect(library.setting('glass-quality'), mode.name);
+    }
+    await tester.tap(find.text('Glass effects'));
+    await tester.pumpAndSettle();
+    expect(quality, findsNothing);
+    expect(library.setting('effects'), 'off');
   });
 
   testWidgets('mobile navigation finds and likes imported audio', (

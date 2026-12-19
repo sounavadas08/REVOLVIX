@@ -49,6 +49,9 @@ class RevolvixApp extends StatefulWidget {
 
 class _RevolvixAppState extends State<RevolvixApp> {
   bool _dark = true;
+  bool _glassEnabled = true;
+  GlassQuality _quality = GlassQuality.balanced;
+  final _optics = GlassScope.load();
   Future<void>? _audioInit;
   LocalLibrary? _library;
   PlaybackController? _playback;
@@ -105,7 +108,11 @@ class _RevolvixAppState extends State<RevolvixApp> {
           unawaited(_playback!.playTracks(tracks, 0, autoplay: false));
         }
       }
-      setState(() => _dark = library.setting('theme') != 'light');
+      setState(() {
+        _dark = library.setting('theme') != 'light';
+        _glassEnabled = library.setting('effects') != 'off';
+        _quality = GlassQuality.fromSetting(library.setting('glass-quality'));
+      });
       _search = OnlineSearchController();
       if (!musicPreview) {
         unawaited(_search!.loadSavedServer());
@@ -183,10 +190,11 @@ class _RevolvixAppState extends State<RevolvixApp> {
         if (_owner != owner) return;
         // Serialize only local track IDs — remote catalog entries are in-session only.
         final queueIds = jsonEncode(
-            playback.queue
-                .whereType<LocalQueueEntry>()
-                .map((e) => e.track.id)
-                .toList());
+          playback.queue
+              .whereType<LocalQueueEntry>()
+              .map((e) => e.track.id)
+              .toList(),
+        );
         if (_savedQueue != queueIds) {
           _account!.sync.saveQueue(queueIds);
           _savedQueue = queueIds;
@@ -274,7 +282,15 @@ class _RevolvixAppState extends State<RevolvixApp> {
     themeMode: _dark ? ThemeMode.dark : ThemeMode.light,
     builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
       value: _musicSystemBars(_dark ? Brightness.light : Brightness.dark),
-      child: child!,
+      child: FutureBuilder<ui.FragmentProgram?>(
+        future: _optics,
+        builder: (_, snapshot) => GlassScope(
+          quality: _quality,
+          enabled: _glassEnabled,
+          program: snapshot.data,
+          child: child!,
+        ),
+      ),
     ),
     home: FutureBuilder<LocalLibrary>(
       future: _boot,
@@ -308,6 +324,10 @@ class _RevolvixAppState extends State<RevolvixApp> {
                 builder: (context, online) => LibraryShell(
                   library: library,
                   onResumeHistory: _resumeHistory,
+                  onGlassChanged: (enabled, quality) => setState(() {
+                    _glassEnabled = enabled;
+                    _quality = quality;
+                  }),
                   onDarkModeChanged: (value) {
                     library.saveSetting('theme', value ? 'dark' : 'light');
                     setState(() => _dark = value);

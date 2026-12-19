@@ -6,6 +6,8 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import 'music_theme.dart';
+import 'glass_optics.dart';
+export 'glass_optics.dart' show GlassQuality, GlassScope;
 
 const canvasColor = MusicTheme.canvas;
 const textColor = MusicTheme.white;
@@ -103,6 +105,7 @@ class GlassSheet extends StatelessWidget {
     effects: effects,
     radius: MusicTheme.panel,
     blurSigma: 28,
+    strength: .48,
     child: Material(type: MaterialType.transparency, child: child),
   );
 }
@@ -118,6 +121,9 @@ class LiquidGlassContainer extends StatelessWidget {
     this.effects = true,
     this.tint = accentColor,
     this.blurSigma = 18,
+    this.strength = 0,
+    this.artworkPath,
+    this.artworkUrl,
     this.borderColor,
     this.surfaceColors,
   });
@@ -128,64 +134,112 @@ class LiquidGlassContainer extends StatelessWidget {
   final bool effects;
   final Color tint;
   final double blurSigma;
+  final double strength;
+  final String? artworkPath;
+  final String? artworkUrl;
   final Color? borderColor;
   final List<Color>? surfaceColors;
 
   @override
   Widget build(BuildContext context) {
+    final scope = GlassScope.of(context);
+    final enabled =
+        effects &&
+        (scope?.enabled ?? true) &&
+        !MediaQuery.highContrastOf(context);
+    final quality = scope?.quality ?? GlassQuality.balanced;
+    if (enabled &&
+        quality != GlassQuality.performance &&
+        (artworkPath != null || artworkUrl != null)) {
+      return FutureBuilder<ArtworkPalette>(
+        future: _artworkPalette(artworkPath, artworkUrl),
+        builder: (context, snapshot) =>
+            _surface(context, quality, enabled, snapshot.data?.primary),
+      );
+    }
+    return _surface(context, quality, enabled, null);
+  }
+
+  Widget _surface(
+    BuildContext context,
+    GlassQuality quality,
+    bool enabled,
+    Color? artwork,
+  ) {
     final corners = BorderRadius.circular(radius);
     final light = Theme.of(context).brightness == Brightness.light;
-    final colors =
-        surfaceColors ??
-        (light
-            ? [const Color(0xbafffaea), const Color(0xbdeee6cf)]
-            : effects
-            ? [
-                Color.alphaBlend(
-                  tint.withValues(alpha: .025),
-                  const Color(0x70434550),
-                ),
-                const Color(0x80272a33),
-                const Color(0x9916181e),
-              ]
-            : const [Color(0xff24252b), Color(0xff18191e)]);
-
-    // Vertical gradient avoids diagonal OpenGLES banding on software renderers.
-    final surface = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: corners,
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: colors,
+    final clear =
+        enabled && strength > 0 && quality != GlassQuality.performance;
+    final shade = artwork ?? tint;
+    final colors = !enabled
+        ? (light
+              ? const [Color(0xfffffaea), Color(0xffeee6cf)]
+              : const [Color(0xff24252b), Color(0xff18191e)])
+        : surfaceColors ??
+              (clear
+                  ? [
+                      Color.alphaBlend(
+                        shade.withValues(alpha: artwork == null ? .025 : .22),
+                        light
+                            ? const Color(0xaafffff8)
+                            : const Color(0x68424a56),
+                      ),
+                      light ? const Color(0x90fff7e7) : const Color(0x58151923),
+                      Color.alphaBlend(
+                        shade.withValues(alpha: artwork == null ? .018 : .12),
+                        light
+                            ? const Color(0xaffffcf2)
+                            : const Color(0x84131a26),
+                      ),
+                    ]
+                  : light
+                  ? const [Color(0xbafffaea), Color(0xbdeee6cf)]
+                  : const [Color(0x99434550), Color(0xaa1b1e27)]);
+    final surface = CustomPaint(
+      foregroundPainter: clear
+          ? GlassRim(
+              radius,
+              light,
+              quality == GlassQuality.ultra,
+              .62 + .38 * strength,
+            )
+          : null,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: corners,
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: colors,
+          ),
+          border: Border.all(
+            color:
+                borderColor ??
+                (clear ? const Color(0x16ffffff) : const Color(0x34ffffff)),
+            width: .9,
+          ),
         ),
-        border: Border.all(
-          color: borderColor ?? const Color(0x34ffffff),
-          width: 0.9,
-        ),
+        child: Padding(padding: padding, child: child),
       ),
-      child: Padding(padding: padding, child: child),
     );
-
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: corners,
         boxShadow: const [
           BoxShadow(
-            color: Color(0x5802040a),
-            blurRadius: 24,
-            offset: Offset(0, 10),
+            color: Color(0x4202040a),
+            blurRadius: 18,
+            offset: Offset(0, 7),
           ),
         ],
       ),
       child: ClipRRect(
         borderRadius: corners,
-        child: effects
-            ? BackdropFilter(
-                filter: ui.ImageFilter.blur(
-                  sigmaX: blurSigma,
-                  sigmaY: blurSigma,
-                ),
+        child: enabled
+            ? GlassBackdrop(
+                radius: radius,
+                strength: strength,
+                blur: blurSigma,
                 child: surface,
               )
             : surface,
@@ -244,13 +298,14 @@ class LiquidGlassButton extends StatelessWidget {
 
     final button = LiquidGlassContainer(
       radius: size / 2,
+      strength: .78,
       effects: effects,
       blurSigma: 16,
       tint: tint,
       borderColor: active
           ? tint.withValues(alpha: .55)
           : const Color(0x3affffff),
-      surfaceColors: effects ? surfaceColors : null,
+      surfaceColors: effects && active ? surfaceColors : null,
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
@@ -304,8 +359,6 @@ class AmbientArtworkBackground extends StatefulWidget {
 
 class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
     with SingleTickerProviderStateMixin {
-  static final Map<String, ArtworkPalette> _paletteCache = {};
-
   ui.FragmentShader? _shader;
   ArtworkPalette _palette = (
     primary: const Color(0xff8893a9),
@@ -352,32 +405,7 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
   Future<void> _readArtwork() async {
     final path = widget.artworkPath;
     final url = widget.artworkUrl;
-    final cacheKey = path != null
-        ? 'file:$path'
-        : url != null
-        ? 'url:$url'
-        : null;
-
-    if (cacheKey == null) {
-      _applyPalette((
-        primary: const Color(0xff8893a9),
-        secondary: _defaultSecondary,
-      ));
-      return;
-    }
-
-    final cached = _paletteCache[cacheKey];
-    if (cached != null) {
-      _applyPalette(cached);
-      return;
-    }
-
-    final palette = await _sampleArtwork(path: path, url: url);
-    if (_paletteCache.length >= 32) {
-      _paletteCache.remove(_paletteCache.keys.first);
-    }
-    _paletteCache[cacheKey] = palette;
-
+    final palette = await _artworkPalette(path, url);
     if (mounted && path == widget.artworkPath && url == widget.artworkUrl) {
       _applyPalette(palette);
     }
@@ -512,6 +540,16 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
     _shader?.dispose();
     super.dispose();
   }
+}
+
+// Share in-flight artwork reads between the dock and the ambient background.
+final _palettes = <(String?, String?), Future<ArtworkPalette>>{};
+Future<ArtworkPalette> _artworkPalette(String? path, String? url) {
+  final key = (path, path == null ? url : null);
+  return _palettes.putIfAbsent(key, () {
+    if (_palettes.length >= 32) _palettes.remove(_palettes.keys.first);
+    return _sampleArtwork(path: path, url: url);
+  });
 }
 
 Future<ArtworkPalette> _sampleArtwork({String? path, String? url}) async {
@@ -802,7 +840,14 @@ class TrackArtwork extends StatelessWidget {
                 gaplessPlayback: true,
                 excludeFromSemantics: true,
                 cacheWidth: cacheWidth,
-                errorBuilder: (_, _, _) => url == null ? fallback : Image.network(url!, fit: BoxFit.cover, cacheWidth: cacheWidth, errorBuilder: (_, _, _) => fallback),
+                errorBuilder: (_, _, _) => url == null
+                    ? fallback
+                    : Image.network(
+                        url!,
+                        fit: BoxFit.cover,
+                        cacheWidth: cacheWidth,
+                        errorBuilder: (_, _, _) => fallback,
+                      ),
               )
             : url != null
             ? Image.network(

@@ -56,6 +56,7 @@ class LibraryShell extends StatefulWidget {
     this.program,
     this.account,
     this.onDarkModeChanged,
+    this.onGlassChanged,
     this.onResumeHistory,
     this.accountConfigurationError = false,
     this.search,
@@ -68,6 +69,7 @@ class LibraryShell extends StatefulWidget {
   final CloudAccount? account;
   final Future<bool> Function(CloudResume)? onResumeHistory;
   final ValueChanged<bool>? onDarkModeChanged;
+  final void Function(bool, GlassQuality)? onGlassChanged;
   final bool accountConfigurationError;
   final OnlineSearchController? search;
   final bool preview;
@@ -87,6 +89,9 @@ class _LibraryShellState extends State<LibraryShell> {
   Timer? _searchDebounce;
   OnlineSearchController? _ownedSearch;
   late bool _effects = widget.library.setting('effects') != 'off';
+  late GlassQuality _glassQuality = GlassQuality.fromSetting(
+    widget.library.setting('glass-quality'),
+  );
   late bool _reduceMotion = widget.library.setting('reduce-motion') == 'on';
   late List<LocalTrack> _tracks = widget.library.tracks();
   bool _importing = false;
@@ -911,6 +916,7 @@ class _LibraryShellState extends State<LibraryShell> {
     return LiquidGlassContainer(
       effects: _effects,
       radius: 30,
+      strength: .55,
       blurSigma: 20,
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -2428,6 +2434,7 @@ class _LibraryShellState extends State<LibraryShell> {
               child: LiquidGlassContainer(
                 effects: _effects,
                 radius: MusicTheme.panel,
+                strength: .6,
                 child: TextField(
                   controller: _search,
                   focusNode: _searchFocus,
@@ -3174,8 +3181,38 @@ class _LibraryShellState extends State<LibraryShell> {
               onChanged: (value) {
                 library.saveSetting('effects', value ? 'on' : 'off');
                 setState(() => _effects = value);
+                widget.onGlassChanged?.call(value, _glassQuality);
               },
             ),
+            if (_effects)
+              ListTile(
+                title: const Text('Glass quality'),
+                subtitle: Text(switch (_glassQuality) {
+                  GlassQuality.performance => 'Light blur and tint',
+                  GlassQuality.balanced =>
+                    GlassScope.of(context)?.program == null
+                        ? 'Clear glass with soft highlights'
+                        : 'Clear glass with subtle refraction',
+                  GlassQuality.ultra =>
+                    GlassScope.of(context)?.program == null
+                        ? 'Layered highlights · refraction unavailable'
+                        : 'Deep refraction and colour separation',
+                }),
+                trailing: DropdownButton<GlassQuality>(
+                  value: _glassQuality,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (final q in GlassQuality.values)
+                      DropdownMenuItem(value: q, child: Text(q.label)),
+                  ],
+                  onChanged: (quality) {
+                    if (quality == null) return;
+                    library.saveSetting('glass-quality', quality.name);
+                    setState(() => _glassQuality = quality);
+                    widget.onGlassChanged?.call(_effects, quality);
+                  },
+                ),
+              ),
             SwitchListTile(
               title: const Text('Reduce motion'),
               value: _reduceMotion,

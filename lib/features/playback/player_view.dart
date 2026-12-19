@@ -114,6 +114,9 @@ class MiniPlayer extends StatelessWidget {
       ),
     );
     return LiquidGlassContainer(
+      strength: .85,
+      artworkPath: playback.activeCoverPath,
+      artworkUrl: playback.activeCoverUrl,
       radius: MusicTheme.panel,
       effects: effects,
       padding: const EdgeInsets.all(4),
@@ -233,6 +236,9 @@ class MiniPlayer extends StatelessWidget {
     );
 
     final shell = LiquidGlassContainer(
+      strength: .85,
+      artworkPath: playback.activeCoverPath,
+      artworkUrl: playback.activeCoverUrl,
       effects: effects,
       radius: 28,
       blurSigma: 20,

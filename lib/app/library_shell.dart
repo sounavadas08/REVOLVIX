@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../design_system/liquid_glass.dart';
 import '../design_system/music_components.dart';
+import '../design_system/music_motion.dart';
 import '../design_system/music_theme.dart';
 import 'music_settings.dart';
 import 'playlist_import.dart';
@@ -57,6 +58,7 @@ class LibraryShell extends StatefulWidget {
     this.account,
     this.onDarkModeChanged,
     this.onGlassChanged,
+    this.onReduceMotionChanged,
     this.onResumeHistory,
     this.accountConfigurationError = false,
     this.search,
@@ -69,6 +71,7 @@ class LibraryShell extends StatefulWidget {
   final CloudAccount? account;
   final Future<bool> Function(CloudResume)? onResumeHistory;
   final ValueChanged<bool>? onDarkModeChanged;
+  final ValueChanged<bool>? onReduceMotionChanged;
   final void Function(bool, GlassQuality)? onGlassChanged;
   final bool accountConfigurationError;
   final OnlineSearchController? search;
@@ -505,9 +508,13 @@ class _LibraryShellState extends State<LibraryShell> {
                                     child: AnimatedSwitcher(
                                       duration: reduced
                                           ? Duration.zero
-                                          : const Duration(milliseconds: 200),
+                                          : motionDuration,
+                                      reverseDuration: reduced
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 160),
                                       switchInCurve: Curves.easeOutCubic,
                                       switchOutCurve: Curves.easeInCubic,
+                                      transitionBuilder: pageTransition,
                                       child: KeyedSubtree(
                                         key: ValueKey(_page),
                                         child: _screen(true),
@@ -547,7 +554,13 @@ class _LibraryShellState extends State<LibraryShell> {
                             child: AnimatedSwitcher(
                               duration: reduced
                                   ? Duration.zero
-                                  : const Duration(milliseconds: 200),
+                                  : motionDuration,
+                              reverseDuration: reduced
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 160),
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: pageTransition,
                               child: KeyedSubtree(
                                 key: ValueKey(_page),
                                 child: _screen(false),
@@ -892,12 +905,15 @@ class _LibraryShellState extends State<LibraryShell> {
           child: wide
               ? Row(
                   children: [
-                    Icon(
-                      selected ? page.selected : page.icon,
-                      color: selected
-                          ? Theme.of(context).colorScheme.primary
-                          : null,
-                      size: 20,
+                    DestinationMotion(
+                      selected: selected,
+                      child: Icon(
+                        selected ? page.selected : page.icon,
+                        color: selected
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                        size: 20,
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Text(page.label, style: const TextStyle(fontSize: 14)),
@@ -1089,14 +1105,22 @@ class _LibraryShellState extends State<LibraryShell> {
                 }
               },
         icon: loading
-            ? const SizedBox.square(
-                dimension: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : Icon(
-                playing
-                    ? Icons.pause_circle_filled_rounded
-                    : Icons.play_circle_fill_rounded,
+            ? const MusicWave(label: 'Loading playlist')
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color:
+                      IconTheme.of(context).color ??
+                      Theme.of(context).colorScheme.onSurface,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: TransportGlyph(
+                    playing: playing,
+                    size: 17,
+                    color: Theme.of(context).colorScheme.surface,
+                  ),
+                ),
               ),
       );
     },
@@ -1210,7 +1234,9 @@ class _LibraryShellState extends State<LibraryShell> {
                 ),
                 Expanded(
                   child: snapshot.connectionState != ConnectionState.done
-                      ? const Center(child: CircularProgressIndicator())
+                      ? const Center(
+                          child: MusicWave(size: 42, label: 'Loading songs'),
+                        )
                       : songs.isEmpty
                       ? const Center(
                           child: Text('The track list is unavailable.'),
@@ -2875,7 +2901,7 @@ class _LibraryShellState extends State<LibraryShell> {
                 if (_resolvingKey == item.key)
                   const SizedBox.square(
                     dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: MusicWave(size: 20, label: 'Loading song'),
                   )
                 else if (officialLink != null && !item.streamable)
                   IconButton(
@@ -3219,6 +3245,7 @@ class _LibraryShellState extends State<LibraryShell> {
               onChanged: (value) {
                 library.saveSetting('reduce-motion', value ? 'on' : 'off');
                 setState(() => _reduceMotion = value);
+                widget.onReduceMotionChanged?.call(value);
               },
             ),
             ListTile(

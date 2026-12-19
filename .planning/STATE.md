@@ -1,5 +1,7 @@
 # Project state
 
+20 December 2026. [Interface motion](phases/04-ui-foundation/05-MOTION-VERIFICATION.md) adds bundled Lottie transport, activity and like animations, smoother navigation and interactive cover gestures. All 49 Flutter tests and both native transport rendering tests passed. Local personal builds are in .final.
+
 20 December 2026. [Liquid glass](phases/04-ui-foundation/04-GLASS-VERIFICATION.md) adds three quality settings and a renderer fallback. 45 Flutter tests and native rendering checks passed on Android and Windows. Configured personal builds and dock previews are in .final.
 
 20 December 2026. [Personal Spotify import](phases/07-providers/04-SPOTIFY-IMPORT.md) and removal of Apple Music from search. Both local packages include the shared public Client ID. Android reached Spotify login. Live consent, playlist retrieval and public release remain pending.

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:revolvix/app/library_shell.dart';
 import 'package:revolvix/design_system/liquid_glass.dart';
 import 'package:revolvix/design_system/music_components.dart';
+import 'package:revolvix/design_system/music_motion.dart';
 import 'package:revolvix/features/library/local_library.dart';
 import 'package:revolvix/features/playback/playback_controller.dart';
 import 'package:revolvix/features/playback/player_view.dart';
@@ -578,7 +579,14 @@ void main() {
     await tester.tap(find.byTooltip('Close options'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Playback queue'));
+    // The playing waveform loops until the transport pauses.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(MusicWave), findsOneWidget);
+    await playback.toggle();
     await tester.pumpAndSettle();
+    expect(find.text('Paused'), findsOneWidget);
+    expect(find.byType(MusicWave), findsNothing);
     expect(
       find.descendant(
         of: find.byType(QueueSheet),

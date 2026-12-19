@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../design_system/liquid_glass.dart';
 import '../../design_system/music_components.dart';
+import '../../design_system/music_motion.dart';
 import '../../design_system/music_theme.dart';
 import '../library/local_library.dart';
 import '../library/playlist_sheets.dart';
@@ -72,11 +73,14 @@ class MiniPlayer extends StatelessWidget {
               children: [
                 playerArtworkHero(
                   sharedArtwork,
-                  TrackArtwork(
-                    size: 42,
-                    radius: 21,
-                    path: playback.activeCoverPath,
-                    url: playback.activeCoverUrl,
+                  ArtworkTransition(
+                    track: playback.activeId,
+                    child: TrackArtwork(
+                      size: 42,
+                      radius: 21,
+                      path: playback.activeCoverPath,
+                      url: playback.activeCoverUrl,
+                    ),
                   ),
                 ),
                 Positioned.fill(
@@ -157,11 +161,14 @@ class MiniPlayer extends StatelessWidget {
                   children: [
                     playerArtworkHero(
                       sharedArtwork,
-                      TrackArtwork(
-                        size: compact ? 42 : 48,
-                        path: playback.activeCoverPath,
-                        url: playback.activeCoverUrl,
-                        radius: compact ? 21 : 14,
+                      ArtworkTransition(
+                        track: playback.activeId,
+                        child: TrackArtwork(
+                          size: compact ? 42 : 48,
+                          path: playback.activeCoverPath,
+                          url: playback.activeCoverUrl,
+                          radius: compact ? 21 : 14,
+                        ),
                       ),
                     ),
                     SizedBox(width: compact ? 10 : 12),
@@ -606,7 +613,8 @@ class _PlayerViewState extends State<PlayerScreen> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Center(
-                          child: GestureDetector(
+                          child: ArtworkDrag(
+                            reduced: _reduced,
                             onVerticalDragEnd: wide
                                 ? null
                                 : (details) {
@@ -622,37 +630,57 @@ class _PlayerViewState extends State<PlayerScreen> {
                                 playback.previous();
                               }
                             },
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(28),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Color(0x66000000),
-                                    blurRadius: 34,
-                                    offset: Offset(0, 18),
-                                  ),
-                                ],
-                              ),
-                              child: Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  playerArtworkHero(
-                                    widget.sharedArtwork && !wide,
-                                    TrackArtwork(
-                                      path: playback.activeCoverPath,
-                                      url: playback.activeCoverUrl,
-                                      size: artSize,
-                                      radius: MusicTheme.panel,
+                            child: AnimatedScale(
+                              duration: _reduced
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 420),
+                              curve: Curves.easeOutCubic,
+                              scale: playback.playing ? 1 : .935,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(28),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x66000000),
+                                      blurRadius: 34,
+                                      offset: Offset(0, 18),
                                     ),
-                                  ),
-                                  if (playback.busy ||
-                                      playback.player.processingState ==
-                                          ProcessingState.buffering)
-                                    const CircularProgressIndicator(
-                                      color: Colors.white,
-                                      strokeWidth: 2,
+                                  ],
+                                ),
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    playerArtworkHero(
+                                      widget.sharedArtwork && !wide,
+                                      ArtworkTransition(
+                                        track: playback.activeId,
+                                        child: TrackArtwork(
+                                          path: playback.activeCoverPath,
+                                          url: playback.activeCoverUrl,
+                                          size: artSize,
+                                          radius: MusicTheme.panel,
+                                        ),
+                                      ),
                                     ),
-                                ],
+                                    if (playback.busy ||
+                                        playback.player.processingState ==
+                                            ProcessingState.buffering)
+                                      const DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: Colors.black54,
+                                        ),
+                                        child: Padding(
+                                          padding: EdgeInsets.all(12),
+                                          child: MusicWave(
+                                            size: 36,
+                                            color: Colors.white,
+                                            label: 'Buffering',
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -850,7 +878,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                         dimension: 42,
                         child: Padding(
                           padding: EdgeInsets.all(10),
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: MusicWave(label: 'Downloading'),
                         ),
                       )
                     else if (!wide || playback.remoteCurrent != null)
@@ -1301,13 +1329,15 @@ class QueueSheet extends StatelessWidget {
                         ),
                         actions: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: Text(
-                            playback.playing ? 'Playing' : 'Paused',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+                          child: playback.playing
+                              ? const MusicWave(label: 'Playing')
+                              : Text(
+                                  'Paused',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                         ),
                       ),
                     ],
@@ -1575,18 +1605,17 @@ class _PlayButton extends StatelessWidget {
       disabledForegroundColor: Theme.of(context).colorScheme.surface,
     ),
     icon:
-        playback.busy ||
+        playback.player.processingState == ProcessingState.loading ||
             playback.player.processingState == ProcessingState.buffering
-        ? SizedBox.square(
-            dimension: size * .30,
-            child: CircularProgressIndicator(
-              color: Theme.of(context).colorScheme.surface,
-              strokeWidth: 2,
-            ),
+        ? MusicWave(
+            size: size * .42,
+            color: Theme.of(context).colorScheme.surface,
+            label: 'Buffering',
           )
-        : Icon(
-            playback.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+        : TransportGlyph(
+            playing: playback.playing,
             size: size * .52,
+            color: Theme.of(context).colorScheme.surface,
           ),
   );
 }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'liquid_glass.dart';
 import 'music_theme.dart';
+import 'music_motion.dart';
 
 class SectionHeader extends StatelessWidget {
   const SectionHeader(this.title, {super.key, this.subtitle});
@@ -54,10 +55,11 @@ class FavoriteGlyph extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedSwitcher(
     duration: reduced || MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
-        : const Duration(milliseconds: 230),
-    switchInCurve: Curves.easeOutBack,
-    transitionBuilder: (child, animation) =>
-        ScaleTransition(scale: animation, child: child),
+        : const Duration(milliseconds: 440),
+    reverseDuration: reduced || MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 120),
+    transitionBuilder: favoriteTransition,
     child: Icon(
       liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
       key: ValueKey(liked),
@@ -157,8 +159,7 @@ class CoverCard extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(MusicTheme.cover),
+        CoverInteraction(
           onTap: onTap,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -224,8 +225,7 @@ class ArtistCircle extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => InkWell(
-    borderRadius: BorderRadius.circular(MusicTheme.cover),
+  Widget build(BuildContext context) => CoverInteraction(
     onTap: onTap,
     child: SizedBox(
       width: 144,
@@ -356,7 +356,7 @@ class NavBar extends StatelessWidget {
                 bottom: 2,
                 width: width - 4,
                 duration: reduced ? Duration.zero : MusicTheme.motion,
-                curve: Curves.easeOutCubic,
+                curve: Curves.easeInOutCubicEmphasized,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(24),
@@ -382,20 +382,25 @@ class NavBar extends StatelessWidget {
                             borderRadius: BorderRadius.circular(24),
                             onTap: () => onSelected(index),
                             child: Center(
-                              child: Icon(
-                                selected == index
-                                    ? destinations[index].activeIcon
-                                    : destinations[index].icon,
-                                color: selected == index
-                                    ? scheme.primary
-                                    : scheme.onSurface.withValues(alpha: .88),
-                                size: 22,
-                                shadows: [
-                                  Shadow(
-                                    color: scheme.surface.withValues(alpha: .8),
-                                    blurRadius: 5,
-                                  ),
-                                ],
+                              child: DestinationMotion(
+                                selected: selected == index,
+                                child: Icon(
+                                  selected == index
+                                      ? destinations[index].activeIcon
+                                      : destinations[index].icon,
+                                  color: selected == index
+                                      ? scheme.primary
+                                      : scheme.onSurface.withValues(alpha: .88),
+                                  size: 22,
+                                  shadows: [
+                                    Shadow(
+                                      color: scheme.surface.withValues(
+                                        alpha: .8,
+                                      ),
+                                      blurRadius: 5,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),

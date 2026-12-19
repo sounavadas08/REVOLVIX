@@ -49,6 +49,7 @@ class RevolvixApp extends StatefulWidget {
 
 class _RevolvixAppState extends State<RevolvixApp> {
   bool _dark = true;
+  bool _reduceMotion = false;
   bool _glassEnabled = true;
   GlassQuality _quality = GlassQuality.balanced;
   final _optics = GlassScope.load();
@@ -110,6 +111,7 @@ class _RevolvixAppState extends State<RevolvixApp> {
       }
       setState(() {
         _dark = library.setting('theme') != 'light';
+        _reduceMotion = library.setting('reduce-motion') == 'on';
         _glassEnabled = library.setting('effects') != 'off';
         _quality = GlassQuality.fromSetting(library.setting('glass-quality'));
       });
@@ -288,7 +290,13 @@ class _RevolvixAppState extends State<RevolvixApp> {
           quality: _quality,
           enabled: _glassEnabled,
           program: snapshot.data,
-          child: child!,
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              disableAnimations:
+                  _reduceMotion || MediaQuery.disableAnimationsOf(context),
+            ),
+            child: child!,
+          ),
         ),
       ),
     ),
@@ -324,6 +332,8 @@ class _RevolvixAppState extends State<RevolvixApp> {
                 builder: (context, online) => LibraryShell(
                   library: library,
                   onResumeHistory: _resumeHistory,
+                  onReduceMotionChanged: (value) =>
+                      setState(() => _reduceMotion = value),
                   onGlassChanged: (enabled, quality) => setState(() {
                     _glassEnabled = enabled;
                     _quality = quality;

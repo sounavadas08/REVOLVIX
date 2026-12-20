@@ -24,6 +24,7 @@ import '../features/lyrics/lyrics_sheet.dart';
 import '../features/online/account_page.dart';
 import '../features/online/cloud_account.dart';
 import '../features/online/library_sync.dart';
+import '../features/online/remote_playback.dart';
 import '../features/online/sync_models.dart';
 import '../features/playback/playback_controller.dart';
 import '../features/playback/player_view.dart';
@@ -127,6 +128,15 @@ class _LibraryShellState extends State<LibraryShell> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refreshIfStale);
+    _homeTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (_page == _Page.home &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _refreshIfStale();
+      }
+    });
+    _syncPublisher();
+    _loadHistoryCovers();
     if (Platform.isWindows) {
       FocusManager.instance.addEarlyKeyEventHandler(_desktopKeys);
     }
@@ -143,6 +153,7 @@ class _LibraryShellState extends State<LibraryShell> {
       oldWidget.account?.sync.removeListener(_updateCloud);
       _sync?.addListener(_updateCloud);
     }
+    _syncPublisher();
     if (oldWidget.search != widget.search) {
       _homeCatalog = null;
       (oldWidget.search ?? _ownedSearch)?.removeListener(_updateSearch);
@@ -151,15 +162,57 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   late String? _searchOwner = _sync?.owner;
+  PlaybackPublisher? _publisher;
+  Object? _publisherKey;
+  void _syncPublisher() {
+    final account = widget.account;
+    final sync = _sync;
+    final key =
+        account != null &&
+            sync != null &&
+            sync.active &&
+            sync.status != SyncStatus.revoked
+        ? (account, sync.owner, sync.deviceId, playback)
+        : null;
+    if (key == _publisherKey) return;
+    _publisherKey = key;
+    _publisher?.dispose();
+    _publisher = key == null
+        ? null
+        : PlaybackPublisher(playback, key.$1.playerRequest);
+  }
+
   void _updateCloud() {
+    _syncPublisher();
     if (_searchOwner != _sync?.owner) {
+      _historyCovers.clear();
+      _requestedCovers.clear();
       _searchOwner = _sync?.owner;
       _searchDebounce?.cancel();
       _search.clear();
       _searchScope = SearchScope.all;
       _onlineSearch.clearOnline();
     }
+    _loadHistoryCovers();
     setState(() {});
+  }
+
+  final _historyCovers = <String, String>{};
+  final _requestedCovers = <String>{};
+  Future<void> _loadHistoryCovers() async {
+    final owner = _sync?.owner;
+    if (owner == null) return;
+    final ids = _sync!.history
+        .map((h) => h.track.key)
+        .where((key) => key.startsWith('jiosaavn:'))
+        .map((key) => key.split(':').last)
+        .where(_requestedCovers.add)
+        .toList();
+    for (var i = 0; i < ids.length; i += 20) {
+      final covers = await _onlineSearch.covers(ids.skip(i).take(20).toList());
+      if (!mounted || owner != _sync?.owner) return;
+      if (covers.isNotEmpty) setState(() => _historyCovers.addAll(covers));
+    }
   }
 
   void _updateSearch() {
@@ -251,7 +304,14 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   void _navigate(_Page page) {
-    if (_page == page) return;
+    if (_page == page) {
+      if (page == _Page.home) {
+        setState(() => _homeFilter = _HomeFilter.all);
+        unawaited(_refreshHome());
+      }
+      return;
+    }
+    if (page == _Page.home) _refreshIfStale();
     _playRequest++;
     _resolvingKey = null;
     if (_page == _Page.search) _rememberSearch();
@@ -551,25 +611,29 @@ class _LibraryShellState extends State<LibraryShell> {
         ),
       );
     } else {
+      final performance = _glassQuality == GlassQuality.performance;
+      final ultra = _glassQuality == GlassQuality.ultra;
       final route = PageRouteBuilder<void>(
         transitionDuration: reduced
             ? Duration.zero
-            : const Duration(milliseconds: 260),
+            : Duration(milliseconds: performance ? 130 : (ultra ? 320 : 210)),
         reverseTransitionDuration: reduced
             ? Duration.zero
-            : const Duration(milliseconds: 200),
+            : Duration(milliseconds: performance ? 100 : (ultra ? 220 : 160)),
         pageBuilder: (context, animation, secondary) => Scaffold(body: view),
-        transitionsBuilder: (context, animation, secondary, child) =>
-            SlideTransition(
-              position: Tween(begin: const Offset(0, .12), end: Offset.zero)
-                  .animate(
-                    CurvedAnimation(
-                      parent: animation,
-                      curve: Curves.easeOutCubic,
-                    ),
-                  ),
-              child: FadeTransition(opacity: animation, child: child),
+        transitionsBuilder: (context, animation, secondary, child) {
+          final fade = FadeTransition(opacity: animation, child: child);
+          if (performance) return fade;
+          return SlideTransition(
+            position: Tween(
+              begin: Offset(0, ultra ? .10 : .05),
+              end: Offset.zero,
+            ).animate(
+              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
             ),
+            child: fade,
+          );
+        },
       );
       await Navigator.of(context).push(route);
       await route.completed;
@@ -580,171 +644,225 @@ class _LibraryShellState extends State<LibraryShell> {
   Widget build(BuildContext context) {
     final reduced = _reduced;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return Scaffold(
-      body: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyO, control: true):
-              _import,
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-              _focusSearch,
-          if (!Platform.isWindows && _page != _Page.search)
-            const SingleActivator(LogicalKeyboardKey.space): playback.toggle,
-        },
-        child: Focus(
-          autofocus: true,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              SafeArea(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 780;
-                    final gutter = wide ? 28.0 : 16.0;
-                    if (wide) {
-                      return Padding(
-                        padding: EdgeInsets.fromLTRB(gutter, 23, gutter, 10),
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: 204,
-                              child: _navigation(wide: true),
-                            ),
-                            const SizedBox(width: 24),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  _header(true),
-                                  if (_importing)
-                                    const LinearProgressIndicator(
-                                      semanticsLabel: 'Importing audio files',
-                                    ),
-                                  const SizedBox(height: 12),
-                                  Expanded(
-                                    child: AnimatedSwitcher(
-                                      duration: reduced
-                                          ? Duration.zero
-                                          : motionDuration,
-                                      reverseDuration: reduced
-                                          ? Duration.zero
-                                          : const Duration(milliseconds: 160),
-                                      switchInCurve: Curves.easeOutCubic,
-                                      switchOutCurve: Curves.easeInCubic,
-                                      transitionBuilder: pageTransition,
-                                      child: KeyedSubtree(
-                                        key: ValueKey(_page),
-                                        child: _screen(true),
+    return PopScope(
+      canPop: _page == _Page.home && _homeFilter == _HomeFilter.all,
+      onPopInvokedWithResult: (popped, result) {
+        if (popped) return;
+        _homeFilter = _HomeFilter.all;
+        _navigate(_Page.home);
+      },
+      child: Scaffold(
+        body: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyO, control: true):
+                _import,
+            const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+                _focusSearch,
+            if (!Platform.isWindows && _page != _Page.search)
+              const SingleActivator(LogicalKeyboardKey.space): playback.toggle,
+          },
+          child: Focus(
+            autofocus: true,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                SafeArea(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final wide = constraints.maxWidth >= 780;
+                      final gutter = wide ? 28.0 : 16.0;
+                      if (wide) {
+                        return Padding(
+                          padding: EdgeInsets.fromLTRB(gutter, 23, gutter, 10),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 204,
+                                child: _navigation(wide: true),
+                              ),
+                              const SizedBox(width: 24),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _header(true),
+                                    if (_importing)
+                                      const LinearProgressIndicator(
+                                        semanticsLabel: 'Importing audio files',
+                                      ),
+                                    const SizedBox(height: 12),
+                                    Expanded(
+                                      child: AnimatedSwitcher(
+                                        duration: reduced
+                                            ? Duration.zero
+                                            : Duration(
+                                                milliseconds:
+                                                    _glassQuality ==
+                                                        GlassQuality.performance
+                                                    ? 130
+                                                    : _glassQuality ==
+                                                          GlassQuality.ultra
+                                                    ? 320
+                                                    : 210,
+                                              ),
+                                        reverseDuration: reduced
+                                            ? Duration.zero
+                                            : Duration(
+                                                milliseconds:
+                                                    _glassQuality ==
+                                                        GlassQuality.performance
+                                                    ? 100
+                                                    : _glassQuality ==
+                                                          GlassQuality.ultra
+                                                    ? 180
+                                                    : 140,
+                                              ),
+                                        switchInCurve: Curves.easeOutCubic,
+                                        switchOutCurve: Curves.easeInCubic,
+                                        transitionBuilder: (child, animation) =>
+                                            pageTransition(
+                                              child,
+                                              animation,
+                                              quality: _glassQuality,
+                                            ),
+                                        child: KeyedSubtree(
+                                          key: ValueKey(_page),
+                                          child: _screen(true),
+                                        ),
                                       ),
                                     ),
+                                    _wideDock(reduced),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+
+                      // Mobile layout: floating bottom dock overlaid above scrolling content
+                      // so BackdropFilter genuinely blurs scrolling tracks & album art.
+                      return ValueListenableBuilder<bool>(
+                        valueListenable: _expandedDock,
+                        builder: (context, expanded, _) => Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Positioned.fill(
+                              top: switch (_page) {
+                                _Page.home => 0,
+                                _Page.search => 10,
+                                _ => 64,
+                              },
+                              bottom:
+                                  expanded &&
+                                      playback.hasTrack &&
+                                      !keyboardVisible
+                                  ? 57
+                                  : 0,
+                              left: gutter,
+                              right: gutter,
+                              child: RepaintBoundary(
+                                child: AnimatedSwitcher(
+                                  duration: reduced
+                                      ? Duration.zero
+                                      : Duration(
+                                          milliseconds:
+                                              _glassQuality ==
+                                                  GlassQuality.performance
+                                              ? 130
+                                              : _glassQuality ==
+                                                    GlassQuality.ultra
+                                              ? 280
+                                              : 200,
+                                        ),
+                                  reverseDuration: reduced
+                                      ? Duration.zero
+                                      : Duration(
+                                          milliseconds:
+                                              _glassQuality ==
+                                                  GlassQuality.performance
+                                              ? 100
+                                              : _glassQuality ==
+                                                    GlassQuality.ultra
+                                              ? 200
+                                              : 140,
+                                        ),
+                                  switchInCurve: Curves.easeOutCubic,
+                                  switchOutCurve: Curves.easeInCubic,
+                                  transitionBuilder: (child, animation) =>
+                                      horizontalPageTransition(
+                                        child,
+                                        animation,
+                                        _tabDirection,
+                                        quality: _glassQuality,
+                                      ),
+                                  child: KeyedSubtree(
+                                    key: ValueKey(_page),
+                                    child: _screen(false),
                                   ),
-                                  _wideDock(reduced),
-                                ],
+                                ),
+                              ),
+                            ),
+                            if (_page != _Page.search)
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Theme.of(context)
+                                            .scaffoldBackgroundColor,
+                                        Theme.of(context)
+                                            .scaffoldBackgroundColor,
+                                        Theme.of(context)
+                                            .scaffoldBackgroundColor
+                                            .withValues(alpha: 0),
+                                      ],
+                                      stops: const [0, .67, 1],
+                                    ),
+                                  ),
+                                  child: Padding(
+                                    padding: EdgeInsets.fromLTRB(
+                                      gutter,
+                                      8,
+                                      gutter,
+                                      13,
+                                    ),
+                                    child: Column(
+                                      children: [
+                                        _header(false),
+                                        if (_importing)
+                                          const LinearProgressIndicator(
+                                            semanticsLabel:
+                                                'Importing audio files',
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            Positioned(
+                              left: gutter,
+                              right: gutter,
+                              bottom: 10,
+                              child: _mobileDock(
+                                reduced,
+                                allowExpansion: !keyboardVisible,
                               ),
                             ),
                           ],
                         ),
                       );
-                    }
-
-                    // Mobile layout: floating bottom dock overlaid above scrolling content
-                    // so BackdropFilter genuinely blurs scrolling tracks & album art.
-                    return ValueListenableBuilder<bool>(
-                      valueListenable: _expandedDock,
-                      builder: (context, expanded, _) => Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Positioned.fill(
-                            top: switch (_page) {
-                              _Page.home => 0,
-                              _Page.search => 10,
-                              _ => 64,
-                            },
-                            bottom:
-                                expanded &&
-                                    playback.hasTrack &&
-                                    !keyboardVisible
-                                ? 57
-                                : 0,
-                            left: gutter,
-                            right: gutter,
-                            child: RepaintBoundary(
-                              child: AnimatedSwitcher(
-                                duration: reduced
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 280),
-                                reverseDuration: reduced
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 200),
-                                switchInCurve: Curves.easeOutCubic,
-                                switchOutCurve: Curves.easeInCubic,
-                                transitionBuilder: (child, animation) =>
-                                    horizontalPageTransition(
-                                      child,
-                                      animation,
-                                      _tabDirection,
-                                    ),
-                                child: KeyedSubtree(
-                                  key: ValueKey(_page),
-                                  child: _screen(false),
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (_page != _Page.search)
-                            Positioned(
-                              top: 0,
-                              left: 0,
-                              right: 0,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: [
-                                      Theme.of(context).scaffoldBackgroundColor,
-                                      Theme.of(context).scaffoldBackgroundColor,
-                                      Theme.of(context).scaffoldBackgroundColor
-                                          .withValues(alpha: 0),
-                                    ],
-                                    stops: const [0, .67, 1],
-                                  ),
-                                ),
-                                child: Padding(
-                                  padding: EdgeInsets.fromLTRB(
-                                    gutter,
-                                    8,
-                                    gutter,
-                                    13,
-                                  ),
-                                  child: Column(
-                                    children: [
-                                      _header(false),
-                                      if (_importing)
-                                        const LinearProgressIndicator(
-                                          semanticsLabel:
-                                              'Importing audio files',
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          Positioned(
-                            left: gutter,
-                            right: gutter,
-                            bottom: 10,
-                            child: _mobileDock(
-                              reduced,
-                              allowExpansion: !keyboardVisible,
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+                    },
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -912,6 +1030,15 @@ class _LibraryShellState extends State<LibraryShell> {
             ),
           ),
         ),
+      if (_publisher != null)
+        IconButton(
+          tooltip: 'Control another device',
+          icon: const Icon(Icons.devices_rounded),
+          onPressed: () => showGlassSheet(
+            context: context,
+            builder: (_) => DeviceControls(account: widget.account!),
+          ),
+        ),
       if (wide)
         FilledButton.tonalIcon(
           onPressed: _importing ? null : _import,
@@ -1040,7 +1167,14 @@ class _LibraryShellState extends State<LibraryShell> {
                       ),
                     ),
                     const SizedBox(width: 12),
-                    Text(page.label, style: const TextStyle(fontSize: 14)),
+                    Flexible(
+                      child: Text(
+                        page.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                    ),
                   ],
                 )
               : Icon(
@@ -1097,10 +1231,30 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   Widget _screen(bool wide) => switch (_page) {
-    _Page.home => wide ? _home(true) : _mobileHome(),
+    _Page.home => RefreshIndicator(
+      onRefresh: _refreshHome,
+      child: wide ? _home(true) : _mobileHome(),
+    ),
 
     _Page.search => _searchView(wide),
     _Page.library => LibraryBrowserView(
+      onSpotify: widget.preview
+          ? null
+          : () => showGlassSheet(
+              context: context,
+              isScrollControlled: true,
+              builder: (sheet) => SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.viewInsetsOf(sheet).bottom,
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: _imports,
+                  ),
+                ),
+              ),
+            ),
       portraits: widget.preview ? previewPortraits : const {},
       library: library,
       playback: playback,
@@ -1119,17 +1273,69 @@ class _LibraryShellState extends State<LibraryShell> {
   };
 
   Future<Map<String, List<SaavnCollection>>>? _homeCatalog;
+  DateTime? _loadedAt;
+  bool _refreshing = false;
+  bool _refreshFailed = false;
+  late final AppLifecycleListener _lifecycle;
+  late final Timer _homeTimer;
+  void _refreshIfStale() {
+    if (_loadedAt != null &&
+        DateTime.now().difference(_loadedAt!) >= const Duration(minutes: 5)) {
+      unawaited(_refreshHome());
+    }
+  }
+
+  Future<Map<String, List<SaavnCollection>>> _loadHome() {
+    _loadedAt = DateTime.now();
+    return _onlineSearch.browseHome();
+  }
+
+  Future<void> _refreshHome() async {
+    if (_refreshing || widget.preview || !mounted) return;
+    setState(() => _refreshing = true);
+    final previous = _homeCatalog;
+    try {
+      final data = await _loadHome();
+      if (!mounted || previous != _homeCatalog) return;
+      if (data.values.any((items) => items.isNotEmpty)) {
+        _refreshFailed = false;
+        _homeCatalog = Future.value(data);
+      } else {
+        _refreshFailed = true;
+      }
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
 
   Widget _catalogShelves(bool wide) => FutureBuilder(
-    future: _homeCatalog ??= _onlineSearch.browseHome(),
+    future: _homeCatalog ??= _loadHome(),
     builder: (context, snapshot) {
       final shelves = snapshot.data;
       if (shelves == null || shelves.values.every((items) => items.isEmpty)) {
-        return const SizedBox.shrink();
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const SizedBox.shrink();
+        }
+        return TextButton.icon(
+          onPressed: _refreshHome,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Retry JioSaavn'),
+        );
       }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (_refreshFailed)
+            const Text('Showing previous results. JioSaavn could not refresh.'),
+          if (_page == _Page.home)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _refreshing ? null : _refreshHome,
+                icon: const Icon(Icons.refresh),
+                label: Text(_refreshing ? 'Refreshing…' : 'Refresh Home'),
+              ),
+            ),
           for (final shelf in shelves.entries)
             if (shelf.value.isNotEmpty) ...[
               _section(shelf.key, subtitle: 'JioSaavn'),
@@ -1399,6 +1605,305 @@ class _LibraryShellState extends State<LibraryShell> {
     return (scaler.scale(15) + scaler.scale(13) - 28).clamp(0.0, 100.0) * 1.4;
   }
 
+  List<({String id, String name, List<CatalogItem> songs, String? cover})>
+  _savedImportedPlaylists() {
+    final raw = library.setting('saavn-imports.${_sync?.owner ?? 'guest'}');
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return const [];
+      final out =
+          <({String id, String name, List<CatalogItem> songs, String? cover})>[];
+      for (final entry in decoded.entries) {
+        final data = entry.value;
+        if (data is! Map<String, dynamic>) continue;
+        final name = (data['name'] as String?)?.trim() ?? '';
+        final rows = data['songs'];
+        if (name.isEmpty || rows is! List) continue;
+        final songs = <CatalogItem>[];
+        for (final row in rows) {
+          if (row is! Map<String, dynamic>) continue;
+          final id = row['id'] as String?;
+          final title = row['title'] as String?;
+          if (id == null || title == null) continue;
+          songs.add(
+            CatalogItem(
+              source: ProviderSource.jiosaavn,
+              externalId: id,
+              title: title,
+              artist: (row['artist'] as String?) ?? '',
+              album: (row['album'] as String?) ?? '',
+              artworkUrl: row['cover'] as String?,
+              duration: row['ms'] is int
+                  ? Duration(milliseconds: row['ms'] as int)
+                  : null,
+              streamable: true,
+              downloadable: row['download'] == true,
+            ),
+          );
+        }
+        if (songs.isNotEmpty) {
+          out.add((
+            id: entry.key,
+            name: name,
+            songs: songs,
+            cover: songs.first.artworkUrl,
+          ));
+        }
+      }
+      return out;
+    } on Object {
+      return const [];
+    }
+  }
+
+  Widget _jumpBackIn(bool wide) {
+    _ensureHomeSnapshot();
+    final signedIn = _sync?.active == true;
+    final items = <Widget>[];
+    const maxItems = 6;
+
+    // An empty or still-loading account history must never fall back to guest plays.
+    if (signedIn) {
+      for (final point in _sync!.history.take(3)) {
+        final track = point.track;
+        final local = _tracks.where((t) => t.id == track.key).firstOrNull;
+        final url = track.key.startsWith('jiosaavn:')
+            ? _historyCovers[track.key.split(':').last]
+            : null;
+        items.add(
+          _jumpTile(
+            title: track.title,
+            subtitle: 'Recent',
+            artwork: TrackArtwork(
+              size: 54,
+              path: local?.coverPath,
+              url: url,
+              radius: 0,
+            ),
+            onTap: () async {
+              final resumed = await widget.onResumeHistory?.call(point);
+              if (mounted &&
+                  resumed == true &&
+                  _mobile &&
+                  ModalRoute.of(context)?.isCurrent == true) {
+                await _openPlayer(_reduced);
+              } else if (mounted && resumed != true) {
+                _notice(
+                  track.key.contains(':')
+                      ? 'This recording is unavailable from its provider.'
+                      : 'Import the same audio file to resume this track.',
+                );
+              }
+            },
+          ),
+        );
+      }
+    } else if (playback.guestRecent.isNotEmpty) {
+      for (final item in playback.guestRecent.take(3)) {
+        items.add(
+          _jumpTile(
+            title: item.title,
+            subtitle: 'Recent',
+            artwork: TrackArtwork(size: 54, url: item.artworkUrl, radius: 0),
+            onTap: () => _playOnlineItem(item),
+          ),
+        );
+      }
+    } else if (_cachedRecent.isNotEmpty) {
+      for (var i = 0; i < _cachedRecent.length && i < 3; i++) {
+        final track = _cachedRecent[i];
+        items.add(
+          _jumpTile(
+            title: track.title,
+            subtitle: 'Recent',
+            artwork: TrackArtwork(size: 54, path: track.coverPath, radius: 0),
+            onTap: () => _selectTrack(context, _cachedRecent, i),
+          ),
+        );
+      }
+    }
+
+    // 2. Liked Songs shortcut.
+    if (items.length < maxItems) {
+      items.add(
+        _jumpTile(
+          title: 'Liked Songs',
+          subtitle: 'Playlist',
+          artwork: const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xff4c28a7), Color(0xffa93b8c)],
+              ),
+            ),
+            child: SizedBox.square(
+              dimension: 54,
+              child: Center(
+                child: Icon(
+                  Icons.favorite_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+            ),
+          ),
+          onTap: () => _navigate(_Page.liked),
+        ),
+      );
+    }
+
+    // 3. Local playlists.
+    for (final playlist in _cachedPlaylists) {
+      if (items.length >= maxItems) break;
+      items.add(
+        _jumpTile(
+          title: playlist.name,
+          subtitle: '${playlist.trackCount} tracks',
+          artwork: TrackArtwork(size: 54, path: playlist.coverPath, radius: 0),
+          onTap: () => _openShelf(
+            playlist.name,
+            library.playlistTracks(playlist.id),
+            playlistId: playlist.id,
+          ),
+        ),
+      );
+    }
+
+    // 4. Imported / saved online playlists.
+    for (final imported in _savedImportedPlaylists()) {
+      if (items.length >= maxItems) break;
+      items.add(
+        _jumpTile(
+          title: imported.name,
+          subtitle: 'Playlist',
+          artwork: TrackArtwork(size: 54, url: imported.cover, radius: 0),
+          onTap: () => _showSaavnSongs(
+            imported.id,
+            imported.name,
+            Future.value(imported.songs),
+            cover: imported.cover,
+          ),
+        ),
+      );
+    }
+
+    // Keep the top grid balanced on a brand-new library.
+    if (items.length == 1) {
+      items.add(
+        _jumpTile(
+          title: 'Search music',
+          subtitle: 'Discover songs',
+          artwork: ColoredBox(
+            color: Theme.of(context).colorScheme.primary.withValues(alpha: .20),
+            child: SizedBox.square(
+              dimension: 54,
+              child: Center(
+                child: Icon(
+                  Icons.explore_rounded,
+                  color: Theme.of(context).colorScheme.primary,
+                  size: 22,
+                ),
+              ),
+            ),
+          ),
+          onTap: () => _navigate(_Page.search),
+        ),
+      );
+    }
+
+    final columns = wide ? 3 : 2;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionHeader(
+          'Jump back in',
+          subtitle: 'Recent plays & your playlists',
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 10.0;
+            final width =
+                ((constraints.maxWidth - spacing * (columns - 1)) / columns)
+                    .clamp(110.0, 420.0);
+            return Wrap(
+              spacing: spacing,
+              runSpacing: spacing,
+              children: [
+                for (final tile in items) SizedBox(width: width, child: tile),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _jumpTile({
+    required String title,
+    required String subtitle,
+    required Widget artwork,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Material(
+      color: dark
+          ? const Color(0xff1c1f26)
+          : scheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: dark ? const Color(0x18ffffff) : const Color(0x14000000),
+          width: .8,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: 54,
+          child: Row(
+            children: [
+              SizedBox.square(dimension: 54, child: artwork),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _mobileHome() {
     if (_homeFilter == _HomeFilter.podcasts) {
       return ListView(
@@ -1451,42 +1956,11 @@ class _LibraryShellState extends State<LibraryShell> {
     final resume = _cachedResume;
     return ListView(
       key: const PageStorageKey('mobile-home'),
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(top: 65, bottom: 105),
       children: [
-        SectionHeader(
-          'Your Playlists',
-          subtitle: widget.preview
-              ? 'Your likes and saved collections'
-              : 'Saved on this device',
-        ),
-        if (!widget.preview && spotifyImportEnabled) _imports,
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: CoverCard(
-            width: 142,
-            title: 'Liked Songs',
-            onTap: () => _navigate(_Page.liked),
-            artwork: Container(
-              width: 142,
-              height: 142,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(MusicTheme.cover),
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xff4c28a7), Color(0xffa93b8c)],
-                ),
-              ),
-              child: const Center(
-                child: Icon(
-                  Icons.thumb_up_rounded,
-                  color: Colors.white,
-                  size: 44,
-                ),
-              ),
-            ),
-          ),
-        ),
+        _jumpBackIn(false),
+        if (!widget.preview) _catalogShelves(false),
         if (tracks.isNotEmpty) ...[
           SectionHeader(
             'Quick Picks',
@@ -1530,6 +2004,14 @@ class _LibraryShellState extends State<LibraryShell> {
             subtitle: 'Rediscover your favorites',
           ),
           for (final point in _sync!.history.take(4)) _historyTile(point),
+        ] else if (_sync?.active != true &&
+            playback.guestRecent.isNotEmpty) ...[
+          const SectionHeader(
+            'Listen Again',
+            subtitle: 'Recently played on JioSaavn',
+          ),
+          for (final item in playback.guestRecent.take(4))
+            _guestHistoryCard(item),
         ] else if (recent.isNotEmpty) ...[
           const SectionHeader(
             'Listen Again',
@@ -1624,8 +2106,7 @@ class _LibraryShellState extends State<LibraryShell> {
             subtitle: 'More from your rotation',
           ),
           _previewVideos('videos', tracks.reversed.toList()),
-        ] else
-          _catalogShelves(false),
+        ],
         if (resume != null)
           ListenableBuilder(
             listenable: playback,
@@ -1861,6 +2342,15 @@ class _LibraryShellState extends State<LibraryShell> {
                 itemBuilder: (_, index) => _historyTile(history[index]),
               );
       }
+      if (playback.guestRecent.isNotEmpty) {
+        return ListView(
+          padding: const EdgeInsets.only(bottom: 104),
+          children: [
+            for (final item in playback.guestRecent) _guestHistoryCard(item),
+            if (_cachedRecent.isNotEmpty) _trackRows(_cachedRecent),
+          ],
+        );
+      }
       return _trackList(
         _cachedRecent,
         heading: const SectionHeader(
@@ -1902,16 +2392,14 @@ class _LibraryShellState extends State<LibraryShell> {
 
     return ListView(
       padding: EdgeInsets.only(bottom: wide ? 20 : 104),
+      physics: const AlwaysScrollableScrollPhysics(),
       children: [
-        if (!widget.preview && spotifyImportEnabled) _imports,
+        _jumpBackIn(wide),
         if (!widget.preview) _catalogShelves(wide),
         _section('Genre playlists', subtitle: 'Browse by style'),
         _genrePlaylists(genres),
         if (history.isNotEmpty) ...[
-          _section(
-            'Listening history',
-            subtitle: 'Music you played recently',
-          ),
+          _section('Listening history', subtitle: 'Music you played recently'),
           for (final point in history.take(4)) _historyTile(point),
         ],
         LiquidGlassContainer(
@@ -1956,32 +2444,66 @@ class _LibraryShellState extends State<LibraryShell> {
     );
   }
 
-  Widget _historyTile(CloudResume point) => ListTile(
-    leading: const Icon(Icons.history),
-    title: Text(point.track.title),
-    subtitle: Text(
-      [
-        if (point.track.artist.isNotEmpty) point.track.artist,
-        formatPosition(point.position),
-      ].join(' · '),
+  Widget _guestHistoryCard(CatalogItem item) => Card(
+    clipBehavior: Clip.antiAlias,
+    child: SongRow(
+      title: item.title,
+      artist: item.artist,
+      artwork: TrackArtwork(size: 56, url: item.artworkUrl, radius: 10),
+      actions: const Icon(Icons.play_circle_fill_rounded, size: 32),
+      onTap: () => _playOnlineItem(item),
     ),
-    trailing: const Icon(Icons.play_arrow_rounded),
-    onTap: () async {
-      final resumed = await widget.onResumeHistory?.call(point);
-      if (mounted &&
-          resumed == true &&
-          _mobile &&
-          ModalRoute.of(context)?.isCurrent == true) {
-        await _openPlayer(_reduced);
-      } else if (mounted && resumed != true) {
-        _notice(
-          point.track.key.contains(':')
-              ? 'This recording is unavailable from its provider.'
-              : 'Import the same audio file to resume this track.',
-        );
-      }
-    },
   );
+
+  Widget _historyTile(CloudResume point) {
+    final track = point.track;
+    final local = _tracks.where((t) => t.id == track.key).firstOrNull;
+    final url = track.key.startsWith('jiosaavn:')
+        ? _historyCovers[track.key.split(':').last]
+        : null;
+    final ms = track.durationMs ?? 0;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          SongRow(
+            artwork: TrackArtwork(
+              size: 56,
+              path: local?.coverPath,
+              url: url,
+              radius: 10,
+            ),
+            title: track.title,
+            artist: [
+              if (track.artist.isNotEmpty) track.artist,
+              formatPosition(point.position),
+            ].join(' · '),
+            actions: const Icon(Icons.play_circle_fill_rounded, size: 32),
+            onTap: () async {
+              final resumed = await widget.onResumeHistory?.call(point);
+              if (mounted &&
+                  resumed == true &&
+                  _mobile &&
+                  ModalRoute.of(context)?.isCurrent == true) {
+                await _openPlayer(_reduced);
+              } else if (mounted && resumed != true) {
+                _notice(
+                  point.track.key.contains(':')
+                      ? 'This recording is unavailable from its provider.'
+                      : 'Import the same audio file to resume this track.',
+                );
+              }
+            },
+          ),
+          if (ms > 0)
+            LinearProgressIndicator(
+              minHeight: 2,
+              value: (point.position.inMilliseconds / ms).clamp(0.0, 1.0),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _localResumeCard(ResumePoint resume) => LiquidGlassContainer(
     effects: _effects,
@@ -2391,7 +2913,20 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   Future<void> _playOnlineItem(CatalogItem item) async {
-    if (_page == _Page.search) _rememberSearch();
+    if (_page == _Page.search) {
+      _rememberSearch();
+      final term = _search.text.trim();
+      if (term.isNotEmpty && item.source == ProviderSource.jiosaavn) {
+        final cards = _searchCards;
+        cards[term] = {
+          'title': item.title,
+          'artist': item.artist,
+          'cover': item.artworkUrl,
+        };
+        cards.removeWhere((key, _) => !_recentSearches.contains(key));
+        library.saveSetting('cards.$_historyKey', jsonEncode(cards));
+      }
+    }
     if (_resolvingKey == item.key) return;
     final request = ++_playRequest;
     final owner = _sync?.owner;
@@ -2701,18 +3236,30 @@ class _LibraryShellState extends State<LibraryShell> {
     );
   }
 
+  Map<String, dynamic> get _searchCards =>
+      jsonDecode(library.setting('cards.$_historyKey') ?? '{}')
+          as Map<String, dynamic>;
+
   Widget _recentSearchRow(String term, List<String> history) {
+    final card = _searchCards[term] as Map?;
     final match = _tracks
         .where((track) => track.title.toLowerCase() == term.toLowerCase())
         .firstOrNull;
     return SongRow(
       title: term,
-      artist: match == null
+      artist: card != null
+          ? [
+              card['title'],
+              card['artist'],
+            ].whereType<String>().where((v) => v.isNotEmpty).join(' · ')
+          : match == null
           ? ''
           : match.artist.isEmpty
           ? 'Song'
           : 'Song · ${match.artist}',
-      artwork: match == null
+      artwork: card != null
+          ? TrackArtwork(size: 45, url: card['cover'] as String?)
+          : match == null
           ? const SizedBox.square(
               dimension: 45,
               child: Icon(Icons.history_rounded),
@@ -2724,6 +3271,10 @@ class _LibraryShellState extends State<LibraryShell> {
         icon: const Icon(Icons.close_rounded),
         onPressed: () => setState(() {
           history.remove(term);
+          library.saveSetting(
+            'cards.$_historyKey',
+            jsonEncode(_searchCards..remove(term)),
+          );
           library.saveSetting(_historyKey, jsonEncode(history));
         }),
       ),
@@ -3255,10 +3806,14 @@ class _LibraryShellState extends State<LibraryShell> {
           const ListTile(title: Text('Tracks you play appear here.'))
         else
           for (final point in _sync!.history.take(12)) _historyTile(point)
-      else if (library.recentlyPlayed().isEmpty)
-        const ListTile(title: Text('Tracks you play appear here.'))
-      else
-        _trackRows(library.recentlyPlayed()),
+      else ...[
+        for (final item in playback.guestRecent.take(12))
+          _guestHistoryCard(item),
+        if (library.recentlyPlayed().isNotEmpty)
+          _trackRows(library.recentlyPlayed())
+        else if (playback.guestRecent.isEmpty)
+          const ListTile(title: Text('Tracks you play appear here.')),
+      ],
       const SizedBox(height: 12),
 
       LiquidGlassContainer(
@@ -3362,20 +3917,10 @@ class _LibraryShellState extends State<LibraryShell> {
                 widget.onGlassChanged?.call(value, _glassQuality);
               },
             ),
-            if (_effects)
+            if (_effects) ...[
               ListTile(
                 title: const Text('Glass quality'),
-                subtitle: Text(switch (_glassQuality) {
-                  GlassQuality.performance => 'Light blur and tint',
-                  GlassQuality.balanced =>
-                    GlassScope.of(context)?.program == null
-                        ? 'Clear glass with soft highlights'
-                        : 'Clear glass with subtle refraction',
-                  GlassQuality.ultra =>
-                    GlassScope.of(context)?.program == null
-                        ? 'Layered highlights · refraction unavailable'
-                        : 'Deep refraction and colour separation',
-                }),
+                subtitle: Text(_glassQuality.summary),
                 trailing: DropdownButton<GlassQuality>(
                   value: _glassQuality,
                   underline: const SizedBox.shrink(),
@@ -3391,6 +3936,111 @@ class _LibraryShellState extends State<LibraryShell> {
                   },
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: Column(
+                  children: [
+                    for (final q in const [
+                      GlassQuality.ultra,
+                      GlassQuality.balanced,
+                      GlassQuality.performance,
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Material(
+                          color: _glassQuality == q
+                              ? Theme.of(context)
+                                    .colorScheme
+                                    .primary
+                                    .withValues(alpha: .14)
+                              : Colors.transparent,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                              color: _glassQuality == q
+                                  ? Theme.of(context)
+                                        .colorScheme
+                                        .primary
+                                        .withValues(alpha: .5)
+                                  : Theme.of(context)
+                                        .colorScheme
+                                        .outlineVariant
+                                        .withValues(alpha: .35),
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () {
+                              library.saveSetting('glass-quality', q.name);
+                              setState(() => _glassQuality = q);
+                              widget.onGlassChanged?.call(_effects, q);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    switch (q) {
+                                      GlassQuality.ultra =>
+                                        Icons.auto_awesome_rounded,
+                                      GlassQuality.balanced =>
+                                        Icons.blur_on_rounded,
+                                      GlassQuality.performance =>
+                                        Icons.speed_rounded,
+                                    },
+                                    size: 18,
+                                    color: _glassQuality == q
+                                        ? Theme.of(context).colorScheme.primary
+                                        : Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          q.label,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                        Text(
+                                          q.summary,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (_glassQuality == q)
+                                    Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 18,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             SwitchListTile(
               title: const Text('Reduce motion'),
               value: _reduceMotion,
@@ -3466,11 +4116,7 @@ class _LibraryShellState extends State<LibraryShell> {
   }) {
     final track = tracks[index];
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        playback,
-        ?_sync,
-        _libraryVersion,
-      ]),
+      listenable: Listenable.merge([playback, ?_sync, _libraryVersion]),
       builder: (context, _) {
         final active =
             track.id == playback.current?.id &&
@@ -3534,6 +4180,9 @@ class _LibraryShellState extends State<LibraryShell> {
     _sync?.removeListener(_updateCloud);
     (widget.search ?? _ownedSearch)?.removeListener(_updateSearch);
     _ownedSearch?.dispose();
+    _publisher?.dispose();
+    _homeTimer.cancel();
+    _lifecycle.dispose();
     _expandedDock.dispose();
     _libraryVersion.dispose();
     _searchFocus.dispose();

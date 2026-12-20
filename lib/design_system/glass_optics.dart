@@ -3,12 +3,13 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 enum GlassQuality {
-  performance('Performance'),
-  balanced('Balanced'),
-  ultra('Ultra');
+  performance('Performance', 'No glass effect with basic animation'),
+  balanced('Balanced', 'Frosted glass with a bit minimal animations'),
+  ultra('Ultra', 'Liquid glass with best possible animation');
 
-  const GlassQuality(this.label);
+  const GlassQuality(this.label, this.summary);
   final String label;
+  final String summary;
 
   static GlassQuality fromSetting(String? value) =>
       values.where((q) => q.name == value).firstOrNull ?? balanced;
@@ -31,11 +32,21 @@ class GlassScope extends InheritedWidget {
   static GlassScope? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<GlassScope>();
 
+  static GlassQuality qualityOf(BuildContext context) =>
+      of(context)?.quality ?? GlassQuality.balanced;
+
+  static bool effectsOf(BuildContext context) {
+    final scope = of(context);
+    return (scope?.enabled ?? true) &&
+        (scope?.quality ?? GlassQuality.balanced) != GlassQuality.performance &&
+        !MediaQuery.highContrastOf(context);
+  }
+
   static Future<ui.FragmentProgram?> load() async {
     if (!ui.ImageFilter.isShaderFilterSupported) return null;
     try {
       return await ui.FragmentProgram.fromAsset('shaders/liquid_glass.frag');
-    } on Exception {
+    } on Object {
       return null;
     }
   }
@@ -86,50 +97,59 @@ class _GlassBackdropState extends State<GlassBackdrop> {
   Widget build(BuildContext context) {
     final scope = GlassScope.of(context);
     final quality = scope?.quality ?? GlassQuality.balanced;
+    if (quality == GlassQuality.performance) return widget.child;
     final ultra = quality == GlassQuality.ultra;
-    final lens = widget.strength > 0 && quality != GlassQuality.performance;
+    // Ultra uses liquid refraction shaders when supported; Balanced uses pure frosted blur.
+    final lens = ultra && widget.strength > 0;
     final program = lens && ui.ImageFilter.isShaderFilterSupported
         ? scope?.program
         : null;
     if (_program != program) {
       _shader?.dispose();
       _program = program;
-      _shader = program?.fragmentShader();
+      try {
+        _shader = program?.fragmentShader();
+      } on Object {
+        _shader = null;
+      }
       _lastRadius = null;
       _lastDepth = null;
       _lastDispersion = null;
     }
     final sigma = widget.blur <= 0
         ? 0.0
-        : widget.blur *
-              (lens
-                  ? (ultra ? .21 : .30)
-                  : quality == GlassQuality.performance
-                  ? .36
-                  : .72);
+        : (widget.blur * (lens ? .21 : .72)).clamp(0.0, 24.0);
     Widget content = widget.child;
     if (_shader case final shader?) {
-      final scale = MediaQuery.devicePixelRatioOf(context);
-      final radius = widget.radius * scale;
-      final depth = (ultra ? 12 : 8) * scale * widget.strength;
-      final dispersion = widget.dispersion ?? (ultra ? .115 : 0);
-      if (radius != _lastRadius) {
-        shader.setFloat(2, radius);
-        _lastRadius = radius;
+      try {
+        final scale = MediaQuery.devicePixelRatioOf(context);
+        final radius = widget.radius * scale;
+        final depth = 12 * scale * widget.strength;
+        final dispersion = widget.dispersion ?? .115;
+        if (radius != _lastRadius) {
+          shader.setFloat(2, radius);
+          _lastRadius = radius;
+        }
+        if (depth != _lastDepth) {
+          shader.setFloat(3, depth);
+          _lastDepth = depth;
+        }
+        if (dispersion != _lastDispersion) {
+          shader.setFloat(4, dispersion);
+          _lastDispersion = dispersion;
+        }
+        // Separate passes keep the blur visible on Impeller's GLES backend.
+        content = BackdropFilter(
+          filter: ui.ImageFilter.shader(
+            shader,
+            filterQuality: FilterQuality.low,
+          ),
+          child: content,
+        );
+      } on Object {
+        _shader?.dispose();
+        _shader = null;
       }
-      if (depth != _lastDepth) {
-        shader.setFloat(3, depth);
-        _lastDepth = depth;
-      }
-      if (dispersion != _lastDispersion) {
-        shader.setFloat(4, dispersion);
-        _lastDispersion = dispersion;
-      }
-      // Separate passes keep the blur visible on Impeller's GLES backend.
-      content = BackdropFilter(
-        filter: ui.ImageFilter.shader(shader, filterQuality: FilterQuality.low),
-        child: content,
-      );
     }
     if (sigma <= 0.01) return content;
     if (_lastSigma != sigma || _frost == null) {

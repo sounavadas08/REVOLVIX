@@ -54,6 +54,10 @@ class OnlineSearchController extends ChangeNotifier {
   Future<List<CatalogItem>> collectionTracks(SaavnCollection collection) =>
       _jiosaavn.collectionTracks(collection);
 
+  Future<Map<String, String>> covers(List<String> ids) => _jiosaavn.covers(ids);
+
+  Future<List<CatalogItem>> radio(String id) => _jiosaavn.radio(id);
+
   Future<SearchResults> searchSaavn(String query) => _jiosaavn.search(query);
   final JioSaavnMetadataProvider _jiosaavn;
   final AudiusProvider _audius;

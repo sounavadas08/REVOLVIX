@@ -369,15 +369,27 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
   double _lastDragVelocity = 0;
   double _pendingVelocity = 0;
 
-  // Underdamped spring delivers a liquid overshoot and gentle settle bounce.
-  static const _spring = SpringDescription(
+  // Underdamped spring in Ultra delivers liquid overshoot & bounce;
+  // Balanced uses a calmer critically damped spring with minimal motion.
+  static const _ultraSpring = SpringDescription(
     mass: 1.0,
     stiffness: 300.0,
     damping: 17.5,
   );
+  static const _balancedSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 420.0,
+    damping: 32.0,
+  );
+
+  GlassQuality get _quality => GlassScope.qualityOf(context);
+  bool get _isUltra => _quality == GlassQuality.ultra;
+  bool get _isPerformance => _quality == GlassQuality.performance;
 
   bool get _reduced =>
-      widget.reduced || MediaQuery.disableAnimationsOf(context);
+      widget.reduced ||
+      MediaQuery.disableAnimationsOf(context) ||
+      _isPerformance;
 
   @override
   void didUpdateWidget(covariant NavBar oldWidget) {
@@ -399,19 +411,19 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
   }
 
   void _triggerRipple() {
-    if (_reduced) return;
+    if (_reduced || !_isUltra) return;
     _ripple.forward(from: 0);
     _bounce.forward(from: 0);
   }
 
   void _pulseAndSnap(double target, {required double initialVelocity}) {
     final simulation = SpringSimulation(
-      _spring,
+      _isUltra ? _ultraSpring : _balancedSpring,
       _pos.value,
       target,
-      initialVelocity,
+      _isUltra ? initialVelocity : 0,
     );
-    _lift.forward();
+    if (_isUltra) _lift.forward();
     _triggerRipple();
     _pos.animateWith(simulation).whenComplete(() {
       if (mounted && !_dragging) _lift.reverse();
@@ -427,7 +439,7 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
       widget.destinations.length - 1,
     );
     _pos.stop();
-    _lift.forward();
+    if (_isUltra) _lift.forward();
     _updateDragPosition(details.localPosition.dx, trackWidth);
   }
 
@@ -489,11 +501,14 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final scope = GlassScope.of(context);
+    final quality = scope?.quality ?? GlassQuality.balanced;
+    final performance = quality == GlassQuality.performance;
+    final ultra = quality == GlassQuality.ultra;
     final glassEnabled =
         widget.effects &&
+        !performance &&
         (scope?.enabled ?? true) &&
         !MediaQuery.highContrastOf(context);
-    final quality = scope?.quality ?? GlassQuality.balanced;
     final light = Theme.of(context).brightness == Brightness.light;
     final scheme = Theme.of(context).colorScheme;
     final count = widget.destinations.length;
@@ -509,12 +524,14 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
     return AnimatedBuilder(
       animation: _bounce,
       builder: (context, child) {
-        final b = _reduced ? 1.0 : _bounce.value;
-        // Tactile droplet micro-bounce on the floating bar itself.
+        final b = _reduced || !ultra ? 1.0 : _bounce.value;
+        // Tactile droplet micro-bounce on the floating bar itself (Ultra only).
         final pillScale = b >= 1.0
             ? 1.0
             : 1.0 + math.sin(b * math.pi * 2.0) * (1.0 - b) * 0.026;
-        return Transform.scale(scale: pillScale, child: child);
+        return pillScale == 1.0
+            ? child!
+            : Transform.scale(scale: pillScale, child: child);
       },
       child: SizedBox(
         height: barHeight,
@@ -535,14 +552,15 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  // Clear live frosted-glass pill housing (single artifact-free blur pass).
+                  // Housing: Performance = solid elevated pill; Balanced = frosted blur;
+                  // Ultra = luminous frosted glass + bouncy ripple lens.
                   Positioned.fill(
                     child: LiquidGlassContainer(
                       radius: radius,
-                      effects: widget.effects,
-                      blurSigma: 14,
+                      effects: widget.effects && !performance,
+                      blurSigma: ultra ? 14 : 11,
                       strength: 0,
-                      opticalRim: true,
+                      opticalRim: glassEnabled,
                       borderColor: light
                           ? const Color(0x66ffffff)
                           : const Color(0x28ffffff),
@@ -550,107 +568,133 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
                       child: const SizedBox.expand(),
                     ),
                   ),
-                  // Elastic bouncy frosted bubble + expanding ripple pulse (no shader Y-flip/bleed).
-                  AnimatedBuilder(
-                    animation: Listenable.merge([_pos, _lift, _ripple]),
-                    builder: (context, _) {
-                      final lift = _reduced ? 0.0 : _lift.value;
-                      final ripple = _reduced ? 1.0 : _ripple.value;
-                      final pos = _pos.value.clamp(0.0, (count - 1).toDouble());
-                      final velocity = _reduced
-                          ? 0.0
-                          : (_dragging
-                                ? (_lastDragVelocity.abs() * 34).clamp(
-                                    0.0,
-                                    24.0,
-                                  )
-                                : (_pos.velocity.abs() * 3.6).clamp(0.0, 26.0));
-                      // Subtle jelly squash/stretch: stretches horizontally while gliding, puffs on settle.
-                      final rippleSwell = ripple >= 1.0
-                          ? 0.0
-                          : math.sin(ripple * math.pi) * (1.0 - ripple) * 5.0;
-                      final lensWidth =
-                          (slotWidth + velocity + rippleSwell * 1.4).clamp(
-                            slotWidth,
-                            innerWidth + 4,
-                          );
-                      final centerX = pad + (pos + 0.5) * slotWidth;
-                      final maxLeft =
-                          constraints.maxWidth - pad / 2 - lensWidth;
-                      final left = (centerX - lensWidth / 2).clamp(
-                        pad / 2,
-                        maxLeft < pad / 2 ? pad / 2 : maxLeft,
-                      );
-                      final squash = (velocity * 0.06).clamp(0.0, 1.8);
-                      final verticalPop = (1.5 * lift + rippleSwell * 0.45) -
-                          squash;
-                      final lensTop = pad - verticalPop;
-                      final lensBottom = pad - verticalPop;
-                      final lensHeight =
-                          (barHeight - lensTop - lensBottom).clamp(24.0, 68.0);
-                      final lensRadius = lensHeight / 2;
-                      final corners = BorderRadius.circular(lensRadius);
-
-                      return PositionedDirectional(
-                        start: left,
-                        top: lensTop,
-                        bottom: lensBottom,
-                        width: lensWidth,
-                        child: IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              borderRadius: corners,
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: glassEnabled
-                                    ? (light
-                                          ? [
-                                              Colors.white.withValues(
-                                                alpha: .68 + .14 * lift,
-                                              ),
-                                              Colors.white.withValues(
-                                                alpha: .38 + .08 * lift,
-                                              ),
-                                            ]
-                                          : [
-                                              Colors.white.withValues(
-                                                alpha: .20 + .08 * lift,
-                                              ),
-                                              Colors.white.withValues(
-                                                alpha: .12 + .05 * lift,
-                                              ),
-                                            ])
-                                    : [
-                                        scheme.onSurface.withValues(alpha: .16),
-                                        scheme.onSurface.withValues(alpha: .12),
-                                      ],
-                              ),
-                              border: glassEnabled
-                                  ? null
-                                  : Border.all(
-                                      color: scheme.onSurface.withValues(
-                                        alpha: .20,
-                                      ),
-                                    ),
-                            ),
-                            child:
-                                glassEnabled &&
-                                    quality != GlassQuality.performance
-                                ? CustomPaint(
-                                    painter: LensRim(
-                                      radius: lensRadius,
-                                      light: light,
-                                      lift: lift,
-                                      ripple: ripple,
-                                    ),
-                                  )
-                                : null,
+                  // Performance tier uses a basic crisp slide with zero spring/ripple layers.
+                  if (performance)
+                    AnimatedPositionedDirectional(
+                      start: pad + widget.selected.clamp(0, count - 1) * slotWidth,
+                      top: pad,
+                      bottom: pad,
+                      width: slotWidth,
+                      duration: widget.reduced || MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 140),
+                      curve: Curves.easeOut,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular((barHeight - pad * 2) / 2),
+                            color: scheme.onSurface.withValues(alpha: .14),
                           ),
                         ),
-                      );
-                    },
-                  ),
+                      ),
+                    )
+                  else
+                    // Elastic bouncy frosted bubble + expanding ripple pulse (Ultra)
+                    // or clean minimal sliding frosted highlight (Balanced).
+                    AnimatedBuilder(
+                      animation: Listenable.merge([_pos, _lift, _ripple]),
+                      builder: (context, _) {
+                        final lift = _reduced || !ultra ? 0.0 : _lift.value;
+                        final ripple = _reduced || !ultra ? 1.0 : _ripple.value;
+                        final pos = _pos.value.clamp(0.0, (count - 1).toDouble());
+                        final velocity = _reduced || !ultra
+                            ? 0.0
+                            : (_dragging
+                                  ? (_lastDragVelocity.abs() * 34).clamp(
+                                      0.0,
+                                      24.0,
+                                    )
+                                  : (_pos.velocity.abs() * 3.6).clamp(
+                                      0.0,
+                                      26.0,
+                                    ));
+                        final rippleSwell = ripple >= 1.0
+                            ? 0.0
+                            : math.sin(ripple * math.pi) * (1.0 - ripple) * 5.0;
+                        final lensWidth =
+                            (slotWidth + velocity + rippleSwell * 1.4).clamp(
+                              slotWidth,
+                              innerWidth + 4,
+                            );
+                        final centerX = pad + (pos + 0.5) * slotWidth;
+                        final maxLeft =
+                            constraints.maxWidth - pad / 2 - lensWidth;
+                        final left = (centerX - lensWidth / 2).clamp(
+                          pad / 2,
+                          maxLeft < pad / 2 ? pad / 2 : maxLeft,
+                        );
+                        final squash = (velocity * 0.06).clamp(0.0, 1.8);
+                        final verticalPop =
+                            (1.5 * lift + rippleSwell * 0.45) - squash;
+                        final lensTop = pad - verticalPop;
+                        final lensBottom = pad - verticalPop;
+                        final lensHeight = (barHeight - lensTop - lensBottom)
+                            .clamp(24.0, 68.0);
+                        final lensRadius = lensHeight / 2;
+                        final corners = BorderRadius.circular(lensRadius);
+
+                        return PositionedDirectional(
+                          start: left,
+                          top: lensTop,
+                          bottom: lensBottom,
+                          width: lensWidth,
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: corners,
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: glassEnabled
+                                      ? (light
+                                            ? [
+                                                Colors.white.withValues(
+                                                  alpha: .68 + .14 * lift,
+                                                ),
+                                                Colors.white.withValues(
+                                                  alpha: .38 + .08 * lift,
+                                                ),
+                                              ]
+                                            : [
+                                                Colors.white.withValues(
+                                                  alpha: .20 + .08 * lift,
+                                                ),
+                                                Colors.white.withValues(
+                                                  alpha: .12 + .05 * lift,
+                                                ),
+                                              ])
+                                      : [
+                                          scheme.onSurface.withValues(
+                                            alpha: .16,
+                                          ),
+                                          scheme.onSurface.withValues(
+                                            alpha: .12,
+                                          ),
+                                        ],
+                                ),
+                                border: glassEnabled
+                                    ? null
+                                    : Border.all(
+                                        color: scheme.onSurface.withValues(
+                                          alpha: .20,
+                                        ),
+                                      ),
+                              ),
+                              child: glassEnabled
+                                  ? CustomPaint(
+                                      painter: LensRim(
+                                        radius: lensRadius,
+                                        light: light,
+                                        lift: lift,
+                                        ripple: ripple,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   // Clean centered icons only (matching the sleek floating dock).
                   Positioned.fill(
                     child: Padding(

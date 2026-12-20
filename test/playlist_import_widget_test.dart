@@ -1,4 +1,4 @@
-﻿import 'dart:io';
+import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +8,22 @@ import 'package:revolvix/features/library/local_library.dart';
 import 'package:revolvix/features/providers/provider_contracts.dart';
 
 void main() {
+  test('Spotify playlist links require the Spotify host and a playlist ID', () {
+    const id = '1234567890123456789012';
+    expect(
+      spotifyPlaylistId('https://open.spotify.com/intl-en/playlist/$id?si=abc'),
+      id,
+    );
+    expect(
+      spotifyPlaylistId('https://open.spotify.com.example.org/playlist/$id'),
+      isNull,
+    );
+    expect(spotifyPlaylistId('https://open.spotify.com/track/$id'), isNull);
+    expect(
+      spotifyPlaylistId('https://open.spotify.com/playlist/short'),
+      isNull,
+    );
+  });
   testWidgets(
     'personal setup validates the ID and opens saved JioSaavn matches',
     (tester) async {
@@ -54,12 +70,27 @@ void main() {
       await tester.tap(find.text('My transfer'));
       expect(opened?.source, ProviderSource.jiosaavn);
       expect(opened?.externalId, '2');
-      if (spotifyClientId.isNotEmpty) {
-        expect(find.text('Continue with Spotify'), findsOneWidget);
-        expect(find.text('Public Client ID'), findsNothing);
+      expect(find.text('Log in to Spotify'), findsNothing);
+      await tester.tap(find.text('Save link'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Paste a full'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextField),
+        'https://open.spotify.com/playlist/1234567890123456789012?si=test',
+      );
+      await tester.tap(find.text('Save link'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open playlist in Spotify'), findsOneWidget);
+      if (!spotifyImportEnabled) {
+        expect(find.text('Import my playlist'), findsNothing);
         return;
       }
-      await tester.tap(find.text('Log in to Spotify'));
+      if (spotifyClientId.isNotEmpty) return;
+      await tester.enterText(
+        find.byType(TextField),
+        'https://open.spotify.com/playlist/1234567890123456789012',
+      );
+      await tester.tap(find.text('Import my playlist'));
       await tester.pumpAndSettle();
       expect(find.text('Public Client ID'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField), 'invalid');

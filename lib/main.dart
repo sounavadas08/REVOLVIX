@@ -20,6 +20,7 @@ import 'features/online/cloud_transport.dart';
 import 'features/online/sync_models.dart';
 import 'features/online/library_sync.dart';
 import 'features/playback/playback_controller.dart';
+import 'features/playback/song_radio.dart';
 import 'features/providers/online_search_controller.dart';
 
 void main() {
@@ -52,7 +53,7 @@ class _RevolvixAppState extends State<RevolvixApp> {
   bool _reduceMotion = false;
   bool _glassEnabled = true;
   GlassQuality _quality = GlassQuality.balanced;
-  final _optics = GlassScope.load();
+  final _optics = GlassScope.load().catchError((Object _) => null);
   Future<void>? _audioInit;
   LocalLibrary? _library;
   PlaybackController? _playback;
@@ -66,13 +67,15 @@ class _RevolvixAppState extends State<RevolvixApp> {
 
   Future<({CloudAccount? account, bool failed})>? _online;
   late Future<LocalLibrary> _boot = _openLibrary();
-  final Future<ui.FragmentProgram?> _program = _loadShader();
+  final Future<ui.FragmentProgram?> _program = _loadShader().catchError(
+    (Object _) => null,
+  );
   late final AppLifecycleListener _lifecycle;
 
   static Future<ui.FragmentProgram?> _loadShader() async {
     try {
       return await ui.FragmentProgram.fromAsset('shaders/ambient.frag');
-    } on Exception {
+    } on Object {
       return null;
     }
   }
@@ -116,6 +119,7 @@ class _RevolvixAppState extends State<RevolvixApp> {
         _quality = GlassQuality.fromSetting(library.setting('glass-quality'));
       });
       _search = OnlineSearchController();
+      _playback!.radioSource = SongRadio(library, _search!).mix;
       if (!musicPreview) {
         unawaited(_search!.loadSavedServer());
         _online = _openOnline(support);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -138,6 +139,9 @@ class PlaybackController extends ChangeNotifier {
         final changed =
             state.playing != _lastPlaying ||
             state.processingState != _lastProcessingState;
+        final ended =
+            state.processingState == ProcessingState.completed &&
+            _lastProcessingState != ProcessingState.completed;
         _lastPlaying = state.playing;
         _lastProcessingState = state.processingState;
         if (state.processingState == ProcessingState.completed ||
@@ -145,6 +149,9 @@ class PlaybackController extends ChangeNotifier {
           if (!_busy) _writePosition();
         }
         if (changed) notifyListeners();
+        if (ended && !_busy && !_restoring && autoplayRadio) {
+          unawaited(startRadio(automatic: true));
+        }
       }),
       this.player.currentIndexStream.listen((i) {
         final changed = i != _lastIndex;
@@ -175,6 +182,64 @@ class PlaybackController extends ChangeNotifier {
     });
   }
 
+  Future<List<QueueEntry>> Function(QueueEntry, Set<String>)? radioSource;
+  bool get autoplayRadio => library.setting('autoplay-radio') != 'off';
+  bool _radioLoading = false;
+  bool get radioLoading => _radioLoading;
+  final _recentRadio = <String>[];
+
+  Future<bool> startRadio({bool automatic = false}) async {
+    final seed = _currentEntry;
+    final source = radioSource;
+    if (_disposed ||
+        _busy ||
+        _switchingProfile ||
+        _radioLoading ||
+        seed == null ||
+        source == null ||
+        _loadingPlaylistId != null) {
+      return false;
+    }
+    bool eligible() =>
+        !automatic ||
+        (autoplayRadio &&
+            !hasNext &&
+            player.loopMode == LoopMode.off &&
+            player.processingState == ProcessingState.completed);
+    if (!eligible()) return false;
+    final request = ++_playlistRequest;
+    final length = _queue.length;
+    _radioLoading = true;
+    notifyListeners();
+    try {
+      final mix = await source(seed, {
+        ..._recentRadio,
+        ..._queue.map((e) => e.id),
+      });
+      if (_disposed ||
+          _switchingProfile ||
+          _busy ||
+          request != _playlistRequest ||
+          seed != _currentEntry ||
+          length != _queue.length ||
+          !eligible() ||
+          mix.isEmpty) {
+        return false;
+      }
+      _recentRadio.addAll(_queue.map((e) => e.id));
+      if (_recentRadio.length > 30) {
+        _recentRadio.removeRange(0, _recentRadio.length - 30);
+      }
+      await playQueue(mix, 0, playlistId: 'radio:${seed.id}');
+      return error == null;
+    } on Exception {
+      return false;
+    } finally {
+      _radioLoading = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   late bool _lastPlaying;
   late ProcessingState _lastProcessingState;
   int? _lastIndex;
@@ -193,6 +258,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> resetProfile() {
     _switchingProfile = true;
+    _recentRadio.clear();
     _playlistRequest++;
     _loadingPlaylistId = null;
     onCheckpoint = null;
@@ -305,6 +371,7 @@ class PlaybackController extends ChangeNotifier {
     _sleepDeadline = DateTime.now().add(duration);
     _sleepTimer = Timer(duration, () async {
       _sleepDeadline = null;
+      if (_radioLoading) _playlistRequest++;
       _sleepTick?.cancel();
       _sleepTick = null;
       if (!_disposed && playing) {
@@ -637,6 +704,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> _command(Future<void> Function() action) async {
     if (_busy || _disposed || _switchingProfile) return;
+    if (_radioLoading && _loadingPlaylistId == null) _playlistRequest++;
     _commandDone = Completer<void>();
     _busy = true;
     error = null;
@@ -664,6 +732,47 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<CatalogItem> get guestRecent {
+    final rows =
+        jsonDecode(library.setting('guest-recent-saavn') ?? '[]') as List;
+    return [
+      for (final row in rows.whereType<Map>())
+        CatalogItem(
+          source: ProviderSource.jiosaavn,
+          externalId: row['id'],
+          title: row['title'],
+          artist: row['artist'],
+          album: row['album'],
+          artworkUrl: row['cover'],
+          streamable: true,
+        ),
+    ];
+  }
+
+  void _rememberGuestSong(CatalogItem song) {
+    if (song.source != ProviderSource.jiosaavn ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(song.externalId)) {
+      return;
+    }
+    final recent = guestRecent;
+    if (recent.firstOrNull?.key == song.key) return;
+    recent.removeWhere((entry) => entry.key == song.key);
+    recent.insert(0, song);
+    library.saveSetting(
+      'guest-recent-saavn',
+      jsonEncode([
+        for (final item in recent.take(30))
+          {
+            'id': item.externalId,
+            'title': item.title,
+            'artist': item.artist,
+            'album': item.album,
+            'cover': item.artworkUrl,
+          },
+      ]),
+    );
+  }
+
   void _writePosition() {
     if (_disposed || _switchingProfile || _restoring) return;
     final entry = _currentEntry;
@@ -680,7 +789,10 @@ class PlaybackController extends ChangeNotifier {
         }
         save(TrackMetadata.fromLocal(track), position);
       case RemoteQueueEntry(:final item):
-        if (save == null) return;
+        if (save == null) {
+          _rememberGuestSong(item);
+          return;
+        }
         final marker = (item.historyKey, position.inMilliseconds);
         if (marker == _lastCheckpoint) return;
         _lastCheckpoint = marker;

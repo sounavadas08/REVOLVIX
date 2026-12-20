@@ -137,6 +137,17 @@ class SupabaseSyncTransport implements SyncTransport {
     });
   }
 
+  Future<Map<String, Object?>> player(
+    String owner,
+    String device,
+    String action,
+    Map<String, Object?> data,
+  ) => _rpc(owner, 'revolvix_player', {
+    'p_device_id': device,
+    'p_action': action,
+    'p_data': data,
+  });
+
   Future<Map<String, Object?>> _rpc(
     String owner,
     String function,

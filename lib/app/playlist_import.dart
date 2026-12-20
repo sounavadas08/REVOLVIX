@@ -12,6 +12,20 @@ const spotifyClientId = String.fromEnvironment('SPOTIFY_CLIENT_ID');
 const spotifyImportEnabled =
     spotifyClientId != '' || bool.fromEnvironment('SPOTIFY_PERSONAL');
 
+String? spotifyPlaylistId(String text) {
+  final uri = Uri.tryParse(text.trim());
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host != 'open.spotify.com' ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasPort) {
+    return null;
+  }
+  return RegExp(r'^/(?:intl-[a-zA-Z-]+/)?playlist/([A-Za-z0-9]{22})/?$')
+      .firstMatch(uri.path)
+      ?.group(1);
+}
+
 class PlaylistImports extends StatefulWidget {
   const PlaylistImports({
     super.key,
@@ -62,8 +76,26 @@ class _PlaylistImportsState extends State<PlaylistImports>
       : spotifyClientId;
   late var session = spotify.SpotifyImport(clientId);
 
+  final _link = TextEditingController();
+  late final links = (jsonDecode(
+    widget.library.setting('links.$keyName') ?? '[]',
+  ) as List).cast<String>().toSet();
+  void saveLinks() =>
+      widget.library.saveSetting('links.$keyName', jsonEncode(links.toList()));
+  String? readId() {
+    final id = spotifyPlaylistId(_link.text);
+    setState(
+      () => error = id == null
+          ? 'Paste a full open.spotify.com/playlist/ link.'
+          : null,
+    );
+    return id;
+  }
+
   Future<void> login() async {
-    if (spotifyClientId.isEmpty) {
+    final playlistId = readId();
+    if (playlistId == null) return;
+    if (clientId.isEmpty) {
       var value = clientId;
       final id = await showDialog<String>(
         context: context,
@@ -118,11 +150,20 @@ class _PlaylistImportsState extends State<PlaylistImports>
     session.close();
     session = spotify.SpotifyImport(clientId);
     await run('Finish sign-in in your browser', () async {
-      lists = await session.login();
+      final lists = await session.login();
+      if (!mounted) return;
+      final list = lists
+          .where((l) => l.id == playlistId && l.owned)
+          .firstOrNull;
+      if (list == null) {
+        throw const spotify.ImportFailure(
+          'Only playlists you own can be transferred. You can save this link instead.',
+        );
+      }
+      await transfer(list);
     });
   }
 
-  List<spotify.SpotifyList>? lists;
   String? status, error;
 
   Future<void> run(String message, Future<void> Function() task) async {
@@ -171,6 +212,7 @@ class _PlaylistImportsState extends State<PlaylistImports>
 
   @override
   void dispose() {
+    _link.dispose();
     session.close();
     super.dispose();
   }
@@ -180,6 +222,65 @@ class _PlaylistImportsState extends State<PlaylistImports>
     super.build(context);
     return Column(
       children: [
+        const ListTile(
+          title: Text('Spotify playlist links'),
+          subtitle: Text(
+            spotifyImportEnabled
+                ? 'Save any public link. To import your own playlist, authorize Spotify and match its tracks on JioSaavn.'
+                : 'Save a playlist link to open it in Spotify.',
+          ),
+        ),
+        TextField(
+          controller: _link,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          decoration: const InputDecoration(
+            labelText: 'Spotify playlist link',
+            hintText: 'https://open.spotify.com/playlist/…',
+          ),
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            if (spotifyImportEnabled)
+              FilledButton(
+                onPressed: status == null ? login : null,
+                child: const Text('Import my playlist'),
+              ),
+            TextButton(
+              onPressed: status == null
+                  ? () {
+                      final id = readId();
+                      if (id == null) return;
+                      setState(() {
+                        links.add(id);
+                        saveLinks();
+                        _link.clear();
+                      });
+                    }
+                  : null,
+              child: const Text('Save link'),
+            ),
+          ],
+        ),
+        for (final id in links)
+          ListTile(
+            leading: const Icon(Icons.open_in_new),
+            title: const Text('Open playlist in Spotify'),
+            subtitle: Text(id),
+            onTap: () => launchUrl(
+              Uri.https('open.spotify.com', '/playlist/$id'),
+              mode: LaunchMode.externalApplication,
+            ),
+            trailing: IconButton(
+              tooltip: 'Remove link',
+              icon: const Icon(Icons.close),
+              onPressed: () => setState(() {
+                links.remove(id);
+                saveLinks();
+              }),
+            ),
+          ),
         for (final entry in saved.entries)
           ListTile(
             leading: const Icon(Icons.queue_music),
@@ -204,72 +305,7 @@ class _PlaylistImportsState extends State<PlaylistImports>
               child: CircularProgressIndicator(),
             ),
             title: Text(status!),
-          )
-        else if (lists == null)
-          ListTile(
-            leading: const Icon(Icons.playlist_add),
-            title: const Text(
-              spotifyClientId == ''
-                  ? 'Log in to Spotify'
-                  : 'Continue with Spotify',
-            ),
-            subtitle: const Text(
-              'Find your playlists and import matching JioSaavn songs.',
-            ),
-            onTap: login,
-          )
-        else ...[
-          ListTile(
-            title: const Text('Spotify playlists'),
-            subtitle: const Text(
-              'Import sends track titles and artists to JioSaavn to find matches. Only playlists you own can be imported.',
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: 'Refresh playlists',
-                  onPressed: () => run('Refreshing playlists', () async {
-                    lists = await session.playlists();
-                  }),
-                  icon: const Icon(Icons.refresh),
-                ),
-                IconButton(
-                  tooltip: 'Disconnect Spotify',
-                  onPressed: () {
-                    session.close();
-                    setState(() {
-                      session = spotify.SpotifyImport(clientId);
-                      lists = null;
-                      error = null;
-                    });
-                  },
-                  icon: const Icon(Icons.logout),
-                ),
-              ],
-            ),
           ),
-          if (lists!.isEmpty) const Text('No Spotify playlists found.'),
-          for (final p in lists!)
-            ListTile(
-              title: Text(p.name),
-              leading: IconButton(
-                tooltip: 'Open on Spotify',
-                icon: const Icon(Icons.open_in_new),
-                onPressed: () => launchUrl(
-                  Uri.https('open.spotify.com', '/playlist/${p.id}'),
-                  mode: LaunchMode.externalApplication,
-                ),
-              ),
-              trailing: p.owned
-                  ? TextButton(
-                      onPressed: () =>
-                          run('Fetching tracks', () => transfer(p)),
-                      child: const Text('Import'),
-                    )
-                  : const Text('Following'),
-            ),
-        ],
         if (error != null) ListTile(title: Text(error!)),
       ],
     );

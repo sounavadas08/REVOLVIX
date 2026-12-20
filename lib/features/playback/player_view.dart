@@ -434,6 +434,38 @@ class _PlayerViewState extends State<PlayerScreen> {
               ],
             ),
             const SizedBox(height: 12),
+            if (widget.playback.radioSource != null) ...[
+              ListTile(
+                leading: const Icon(Icons.radio_rounded),
+                title: const Text('Start Song Radio'),
+                subtitle: const Text('Replace the queue with related songs'),
+                onTap: widget.playback.radioLoading
+                    ? null
+                    : () async {
+                        Navigator.pop(sheet);
+                        widget.onNotice?.call('Finding related songs…');
+                        final ok = await widget.playback.startRadio();
+                        if (mounted && !ok) {
+                          widget.onNotice?.call(
+                            'Could not start radio for this song.',
+                          );
+                        }
+                      },
+              ),
+              StatefulBuilder(
+                builder: (context, update) => SwitchListTile(
+                  title: const Text('Autoplay related songs'),
+                  subtitle: const Text('When the queue ends'),
+                  value: widget.playback.autoplayRadio,
+                  onChanged: (value) => update(
+                    () => widget.playback.library.saveSetting(
+                      'autoplay-radio',
+                      value ? 'on' : 'off',
+                    ),
+                  ),
+                ),
+              ),
+            ],
             ListTile(
               leading: const Icon(Icons.bedtime_outlined),
               title: const Text('Sleep Timer'),

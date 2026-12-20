@@ -167,6 +167,11 @@ class LocalLibrary {
       } else if (version != 2) {
         throw StateError('Unsupported library database version.');
       }
+      if (!db
+          .select('PRAGMA table_info(tracks)')
+          .any((row) => row['name'] == 'genre')) {
+        db.execute("ALTER TABLE tracks ADD COLUMN genre TEXT DEFAULT ''");
+      }
       return LocalLibrary._(root, db);
     } catch (_) {
       db.close();
@@ -462,6 +467,7 @@ class LocalLibrary {
     String? title,
     String? artist,
     String? album,
+    String? genre,
     Duration? duration,
     String? cover,
   }) async {
@@ -477,6 +483,7 @@ class LocalLibrary {
           title,
           artist,
           album,
+          genre,
           duration,
           cover,
         )) {
@@ -497,6 +504,7 @@ class LocalLibrary {
     String? title,
     String? artist,
     String? album,
+    String? genre,
     Duration? duration,
     String? cover,
   ) async {
@@ -557,8 +565,8 @@ class LocalLibrary {
         _db.execute(
           '''
           INSERT OR IGNORE INTO tracks
-            (id, title, artist, album, filename, cover, duration_ms, added_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (id, title, artist, album, filename, cover, duration_ms, added_at, genre)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ''',
           [
             id,
@@ -571,6 +579,7 @@ class LocalLibrary {
             coverName,
             (tags?.duration ?? duration)?.inMilliseconds,
             DateTime.now().millisecondsSinceEpoch,
+            _tag(tags?.genre) ?? _tag(genre) ?? '',
           ],
         );
         _db.execute('COMMIT');
@@ -636,6 +645,7 @@ Future<List<int>?> _downloadBytes(String? url) async {
 }
 
 typedef _Tags = ({
+  String? genre,
   String? title,
   String? artist,
   String? album,
@@ -651,6 +661,7 @@ _Tags? _readTags(String path) {
       (picture) => picture.bytes.length <= 8 * 1024 * 1024,
     );
     return (
+      genre: metadata.genres.firstOrNull,
       title: metadata.title,
       artist: metadata.artist,
       album: metadata.album,

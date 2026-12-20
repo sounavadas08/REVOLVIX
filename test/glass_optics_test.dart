@@ -41,7 +41,10 @@ void main() {
     );
     for (final q in GlassQuality.values) {
       await tester.pumpWidget(build(q));
-      expect(find.byType(BackdropFilter), findsOneWidget);
+      expect(
+        find.byType(BackdropFilter),
+        q == GlassQuality.performance ? findsNothing : findsOneWidget,
+      );
       expect(
         rim,
         q == GlassQuality.performance ? findsNothing : findsOneWidget,
@@ -209,5 +212,52 @@ void main() {
     );
     expect(find.byType(BackdropFilter), findsOneWidget);
     expect(rim, findsOneWidget);
+  });
+
+  testWidgets('Performance UI mode removes glass blur and uses basic NavBar', (
+    tester,
+  ) async {
+    const items = <NavDestination>[
+      (label: 'Home', icon: Icons.home_outlined, activeIcon: Icons.home_rounded),
+      (label: 'Search', icon: Icons.search_rounded, activeIcon: Icons.search_rounded),
+    ];
+    expect(
+      GlassQuality.ultra.summary,
+      'Liquid glass with best possible animation',
+    );
+    expect(
+      GlassQuality.balanced.summary,
+      'Frosted glass with a bit minimal animations',
+    );
+    expect(
+      GlassQuality.performance.summary,
+      'No glass effect with basic animation',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GlassScope(
+            quality: GlassQuality.performance,
+            enabled: true,
+            program: null,
+            child: Center(
+              child: NavBar(
+                destinations: items,
+                selected: 0,
+                effects: true,
+                reduced: false,
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsNothing);
+    expect(
+      find.byWidgetPredicate((w) => w is CustomPaint && w.painter is LensRim),
+      findsNothing,
+    );
+    expect(find.byType(AnimatedPositionedDirectional), findsOneWidget);
   });
 }

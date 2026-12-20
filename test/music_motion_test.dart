@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:revolvix/design_system/glass_optics.dart';
 import 'package:revolvix/design_system/music_components.dart';
 import 'package:revolvix/design_system/music_motion.dart';
 
@@ -12,13 +13,18 @@ void main() {
       () => AssetLottie('assets/motion/transport.json').load(),
     );
     Widget player(bool playing, {bool reduced = false}) => MaterialApp(
-      home: MediaQuery(
-        data: MediaQueryData(disableAnimations: reduced),
-        child: Center(
-          child: TransportGlyph(
-            playing: playing,
-            size: 40,
-            color: Colors.black,
+      home: GlassScope(
+        quality: GlassQuality.ultra,
+        enabled: true,
+        program: null,
+        child: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: Center(
+            child: TransportGlyph(
+              playing: playing,
+              size: 40,
+              color: Colors.black,
+            ),
           ),
         ),
       ),
@@ -48,7 +54,12 @@ void main() {
         () => AssetLottie('assets/motion/sparks.json').load(),
       );
       Widget heart(bool liked) => MaterialApp(
-        home: Center(child: FavoriteGlyph(liked: liked)),
+        home: GlassScope(
+          quality: GlassQuality.ultra,
+          enabled: true,
+          program: null,
+          child: Center(child: FavoriteGlyph(liked: liked)),
+        ),
       );
       await tester.pumpWidget(heart(false));
       await tester.pumpWidget(heart(true));

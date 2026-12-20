@@ -108,6 +108,22 @@ class CloudAccount extends ChangeNotifier {
   final SyncCache _cache;
   final SupabaseSyncTransport _transport;
   final LibrarySync sync;
+  Future<Map<String, Object?>> playerRequest(
+    String action,
+    Map<String, Object?> data,
+  ) async {
+    final owner = sync.owner;
+    final device = sync.deviceId;
+    if (owner == null || device == null || sync.status == SyncStatus.revoked) {
+      throw const FormatException('Sign in required');
+    }
+    final result = await _transport.player(owner, device, action, data);
+    if (_disposed || owner != sync.owner || device != sync.deviceId) {
+      throw const FormatException('Device changed');
+    }
+    return result;
+  }
+
   late final StreamSubscription<AuthState> _events;
   HttpServer? _loopback;
   bool _recovering = false;

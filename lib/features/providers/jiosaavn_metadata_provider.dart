@@ -89,6 +89,54 @@ class JioSaavnMetadataProvider
     };
   }
 
+  Future<Map<String, String>> covers(List<String> ids) async {
+    final valid = ids
+        .where((id) => RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(id))
+        .take(20)
+        .toSet();
+    if (valid.isEmpty) return {};
+    final data = await _request({
+      '__call': 'song.getDetails',
+      'pids': valid.join(','),
+    });
+    final rows = data is Map ? data['songs'] : null;
+    return {
+      if (rows is List)
+        for (final row in rows.whereType<Map>())
+          if (valid.contains(row['id']))
+            row['id'] as String: ?_artwork(row['image']),
+    };
+  }
+
+  Future<List<CatalogItem>> radio(String id) async {
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,32}$').hasMatch(id)) return const [];
+    final station = await _request({
+      '__call': 'webradio.createEntityStation',
+      'ctx': 'android',
+      'entity_id': jsonEncode([id]),
+      'entity_type': 'queue',
+      'pid': id,
+    });
+    final key = station is Map ? station['stationid'] : null;
+    if (key is! String || key.isEmpty) return const [];
+    final data = await _request({
+      '__call': 'webradio.getSong',
+      'ctx': 'android',
+      'stationid': key,
+      'k': '15',
+    });
+    if (data is! Map) return const [];
+    final seen = {id};
+    final songs = <CatalogItem>[];
+    for (final entry in data.values.whereType<Map>()) {
+      final row = entry['song'];
+      if (row is! Map) continue;
+      final song = _song(row);
+      if (song != null && seen.add(song.externalId)) songs.add(song);
+    }
+    return songs;
+  }
+
   static final _collectionId = RegExp(r'^\d{1,20}$');
 
   Future<List<SaavnCollection>> searchPlaylists(String query) async {
@@ -105,7 +153,9 @@ class JioSaavnMetadataProvider
     for (final row in rows.whereType<Map>()) {
       if (row['type'] != 'playlist') continue;
       final item = _collection(row);
-      if (item != null && _collectionId.hasMatch(item.id) && seen.add(item.id)) {
+      if (item != null &&
+          _collectionId.hasMatch(item.id) &&
+          seen.add(item.id)) {
         playlists.add(item);
       }
     }
@@ -309,6 +359,7 @@ class JioSaavnMetadataProvider
         title: item.title,
         artist: item.artist,
         album: item.album,
+        genre: item.genre,
         duration: item.duration,
         cover: cover,
       );
@@ -353,7 +404,8 @@ class JioSaavnMetadataProvider
         url == null ||
         url.scheme != 'https' ||
         url.host != 'www.jiosaavn.com' ||
-        !url.path.startsWith('/song/')) {
+        url.userInfo.isNotEmpty ||
+        (!url.path.startsWith('/song/') && !url.path.startsWith('/s/song/'))) {
       return null;
     }
     final info = row['more_info'];
@@ -375,6 +427,7 @@ class JioSaavnMetadataProvider
       duration: duration == null || duration <= 0
           ? null
           : Duration(seconds: duration),
+      genre: (row['genre'] ?? (info is Map ? info['genre'] : null))?.toString(),
       variant: detectVariant(title),
       externalUrl: url,
       artworkUrl: _artwork(row['image']),

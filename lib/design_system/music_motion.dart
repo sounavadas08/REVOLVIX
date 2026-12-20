@@ -1,6 +1,7 @@
 import 'package:lottie/lottie.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'glass_optics.dart';
 import 'music_theme.dart';
 
 const motionDuration = Duration(milliseconds: 340);
@@ -27,7 +28,7 @@ class _Vector extends StatelessWidget {
       child: Lottie.asset(
         'assets/motion/$name.json',
         controller: controller,
-        frameRate: FrameRate.max,
+        frameRate: FrameRate.composition,
         delegates: LottieDelegates(
           values: [
             ValueDelegate.color(const ['**', 'Ink'], value: color),
@@ -64,19 +65,23 @@ class _TransportGlyphState extends State<TransportGlyph>
     value: widget.playing ? 1 : 0,
   );
   bool _reduced = false;
+  GlassQuality _quality = GlassQuality.balanced;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduced = MediaQuery.disableAnimationsOf(context);
-    if (_reduced) _progress.value = widget.playing ? 1 : 0;
+    _quality = GlassScope.qualityOf(context);
+    if (_reduced || _quality != GlassQuality.ultra) {
+      _progress.value = widget.playing ? 1 : 0;
+    }
   }
 
   @override
   void didUpdateWidget(TransportGlyph oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.playing == widget.playing) return;
-    if (_reduced) {
+    if (_reduced || _quality != GlassQuality.ultra) {
       _progress.value = widget.playing ? 1 : 0;
     } else if (widget.playing) {
       _progress.forward();
@@ -89,18 +94,33 @@ class _TransportGlyphState extends State<TransportGlyph>
   Widget build(BuildContext context) {
     final icon = Icon(
       widget.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+      key: ValueKey(widget.playing),
       size: widget.size,
       color: widget.color,
     );
-    return _reduced
-        ? icon
-        : _Vector(
-            'transport',
-            widget.size,
-            widget.color,
-            icon,
-            controller: _progress,
-          );
+    if (_reduced || _quality == GlassQuality.performance) return icon;
+    if (_quality == GlassQuality.balanced) {
+      return AnimatedSwitcher(
+        duration: const Duration(milliseconds: 160),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, anim) => FadeTransition(
+          opacity: anim,
+          child: ScaleTransition(
+            scale: Tween(begin: .82, end: 1.0).animate(anim),
+            child: child,
+          ),
+        ),
+        child: icon,
+      );
+    }
+    return _Vector(
+      'transport',
+      widget.size,
+      widget.color,
+      icon,
+      controller: _progress,
+    );
   }
 
   @override
@@ -123,10 +143,13 @@ class MusicWave extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ink = color ?? Theme.of(context).colorScheme.primary;
+    final quality = GlassScope.qualityOf(context);
     final fallback = Icon(Icons.graphic_eq_rounded, size: size, color: ink);
     return Semantics(
       label: label,
-      child: MediaQuery.disableAnimationsOf(context)
+      child:
+          MediaQuery.disableAnimationsOf(context) ||
+              quality == GlassQuality.performance
           ? fallback
           : _Vector('wave', size, ink, fallback),
     );
@@ -138,58 +161,84 @@ Widget favoriteTransition(Widget child, Animation<double> animation) {
   final pop = animation.drive(
     CurveTween(curve: liked ? Curves.easeOutBack : Curves.easeOutCubic),
   );
-  return Stack(
-    clipBehavior: Clip.none,
-    alignment: Alignment.center,
-    children: [
-      if (liked)
-        Positioned.fill(
-          child: IgnorePointer(
-            child: AnimatedBuilder(
-              animation: animation,
-              builder: (context, sparks) =>
-                  animation.status == AnimationStatus.forward &&
-                      !MediaQuery.disableAnimationsOf(context)
-                  ? sparks!
-                  : const SizedBox.shrink(),
-              child: Builder(
-                builder: (context) => OverflowBox(
-                  minWidth: 42,
-                  maxWidth: 42,
-                  minHeight: 42,
-                  maxHeight: 42,
-                  child: _Vector(
-                    'sparks',
-                    42,
-                    Theme.of(context).colorScheme.primary,
-                    const SizedBox.shrink(),
-                    controller: animation,
+  return Builder(
+    builder: (context) {
+      final quality = GlassScope.qualityOf(context);
+      final showSparks =
+          liked &&
+          quality == GlassQuality.ultra &&
+          !MediaQuery.disableAnimationsOf(context);
+      return Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          if (showSparks)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: animation,
+                  builder: (context, sparks) =>
+                      animation.status == AnimationStatus.forward
+                      ? sparks!
+                      : const SizedBox.shrink(),
+                  child: OverflowBox(
+                    minWidth: 42,
+                    maxWidth: 42,
+                    minHeight: 42,
+                    maxHeight: 42,
+                    child: _Vector(
+                      'sparks',
+                      42,
+                      Theme.of(context).colorScheme.primary,
+                      const SizedBox.shrink(),
+                      controller: animation,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
-      ScaleTransition(scale: pop, child: child),
-    ],
+          if (quality == GlassQuality.performance)
+            FadeTransition(opacity: animation, child: child)
+          else
+            ScaleTransition(scale: pop, child: child),
+        ],
+      );
+    },
   );
 }
 
 /// Shared desktop and mobile page transition. Outgoing pages ignore taps.
-Widget pageTransition(Widget child, Animation<double> animation) {
+Widget pageTransition(
+  Widget child,
+  Animation<double> animation, {
+  GlassQuality quality = GlassQuality.ultra,
+}) {
   return AnimatedBuilder(
     animation: animation,
     child: child,
     builder: (_, page) {
       final entering = animation.status != AnimationStatus.reverse;
-      final t = animation.value;
+      final t = animation.value.clamp(0.0, 1.0);
+      if (quality == GlassQuality.performance) {
+        return IgnorePointer(
+          ignoring: !entering,
+          child: Opacity(opacity: t, child: page),
+        );
+      }
+      final offsetY =
+          (quality == GlassQuality.ultra ? 16 : 8) *
+          (entering ? 1 : -0.4) *
+          (1 - t);
+      final scale = quality == GlassQuality.ultra && entering
+          ? 0.97 + 0.03 * t
+          : 1.0;
       return IgnorePointer(
         ignoring: !entering,
         child: Opacity(
           opacity: t,
           child: Transform.translate(
-            offset: Offset(0, (entering ? 14 : -6) * (1 - t)),
-            child: page,
+            offset: Offset(0, offsetY),
+            child: scale == 1.0 ? page : Transform.scale(scale: scale, child: page),
           ),
         ),
       );
@@ -197,25 +246,39 @@ Widget pageTransition(Widget child, Animation<double> animation) {
   );
 }
 
-/// Directional horizontal slide mirroring the Liquid Glass pill lens motion.
+/// Directional shared-axis horizontal transition tuned per UI quality tier.
 Widget horizontalPageTransition(
   Widget child,
   Animation<double> animation,
-  int direction,
-) {
+  int direction, {
+  GlassQuality quality = GlassQuality.ultra,
+}) {
   final dir = direction == 0 ? 1 : direction.sign;
   return AnimatedBuilder(
     animation: animation,
     child: child,
     builder: (_, page) {
       final entering = animation.status != AnimationStatus.reverse;
-      final t = animation.value;
-      final dx = entering ? dir * 0.24 * (1 - t) : -dir * 0.18 * (1 - t);
+      final t = animation.value.clamp(0.0, 1.0);
+      if (quality == GlassQuality.performance) {
+        return IgnorePointer(
+          ignoring: !entering,
+          child: Opacity(opacity: t, child: page),
+        );
+      }
+      final travel = quality == GlassQuality.ultra ? 0.16 : 0.08;
+      final dx = entering ? dir * travel * (1 - t) : -dir * travel * 0.75 * (1 - t);
+      final scale = quality == GlassQuality.ultra ? 0.97 + 0.03 * t : 1.0;
       return IgnorePointer(
         ignoring: !entering,
         child: FractionalTranslation(
           translation: Offset(dx, 0),
-          child: Opacity(opacity: t.clamp(0.0, 1.0), child: page),
+          child: Opacity(
+            opacity: t,
+            child: scale == 1.0
+                ? page
+                : Transform.scale(scale: scale, child: page),
+          ),
         ),
       );
     },
@@ -232,18 +295,25 @@ class ArtworkTransition extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return child;
+    final quality = GlassScope.qualityOf(context);
+    if (MediaQuery.disableAnimationsOf(context) ||
+        quality == GlassQuality.performance) {
+      return child;
+    }
+    final ultra = quality == GlassQuality.ultra;
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 380),
-      reverseDuration: const Duration(milliseconds: 210),
+      duration: Duration(milliseconds: ultra ? 340 : 200),
+      reverseDuration: Duration(milliseconds: ultra ? 190 : 120),
       switchInCurve: Curves.easeOutCubic,
       switchOutCurve: Curves.easeInCubic,
       transitionBuilder: (child, animation) => FadeTransition(
         opacity: animation,
-        child: ScaleTransition(
-          scale: Tween(begin: .92, end: 1.0).animate(animation),
-          child: child,
-        ),
+        child: ultra
+            ? ScaleTransition(
+                scale: Tween(begin: .93, end: 1.0).animate(animation),
+                child: child,
+              )
+            : child,
       ),
       child: KeyedSubtree(key: ValueKey(track), child: child),
     );
@@ -260,14 +330,25 @@ class DestinationMotion extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return child;
+    final quality = GlassScope.qualityOf(context);
+    if (MediaQuery.disableAnimationsOf(context) ||
+        quality == GlassQuality.performance) {
+      return child;
+    }
     return TweenAnimationBuilder<double>(
-      duration: motionDuration,
-      curve: Curves.easeOutBack,
+      duration: quality == GlassQuality.ultra
+          ? motionDuration
+          : const Duration(milliseconds: 180),
+      curve: quality == GlassQuality.ultra
+          ? Curves.easeOutBack
+          : Curves.easeOutCubic,
       tween: Tween(end: selected ? 1.0 : 0.0),
       builder: (_, t, icon) => Transform.translate(
-        offset: Offset(0, -1.4 * t),
-        child: Transform.scale(scale: 1 + .12 * t, child: icon),
+        offset: Offset(0, (quality == GlassQuality.ultra ? -1.4 : -0.6) * t),
+        child: Transform.scale(
+          scale: 1 + (quality == GlassQuality.ultra ? .12 : .06) * t,
+          child: icon,
+        ),
       ),
       child: child,
     );
@@ -287,26 +368,30 @@ class _CoverInteractionState extends State<CoverInteraction> {
   bool _hover = false;
   @override
   Widget build(BuildContext context) {
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final quality = GlassScope.qualityOf(context);
+    final reduced =
+        MediaQuery.disableAnimationsOf(context) ||
+        quality == GlassQuality.performance;
+    final ink = InkWell(
+      onTap: widget.onTap,
+      onHighlightChanged: reduced ? null : (v) => setState(() => _pressed = v),
+      onHover: reduced || quality != GlassQuality.ultra
+          ? null
+          : (v) => setState(() => _hover = v),
+      borderRadius: BorderRadius.circular(MusicTheme.cover),
+      child: widget.child,
+    );
+    if (reduced || widget.onTap == null) return ink;
+    final ultra = quality == GlassQuality.ultra;
     return AnimatedScale(
-      scale: reduced || widget.onTap == null
-          ? 1
-          : _pressed
-          ? .956
+      scale: _pressed
+          ? (ultra ? .952 : .975)
           : _hover
           ? 1.022
           : 1,
-      duration: reduced
-          ? Duration.zero
-          : Duration(milliseconds: _pressed ? 90 : 260),
+      duration: Duration(milliseconds: _pressed ? 90 : (ultra ? 260 : 160)),
       curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
-      child: InkWell(
-        onTap: widget.onTap,
-        onHighlightChanged: (v) => setState(() => _pressed = v),
-        onHover: (v) => setState(() => _hover = v),
-        borderRadius: BorderRadius.circular(MusicTheme.cover),
-        child: widget.child,
-      ),
+      child: ink,
     );
   }
 }
@@ -343,7 +428,7 @@ class _ArtworkDragState extends State<ArtworkDrag>
     if (_drag.value != 0) {
       _drag.animateTo(
         0,
-        duration: const Duration(milliseconds: 280),
+        duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
       );
     }
@@ -351,7 +436,11 @@ class _ArtworkDragState extends State<ArtworkDrag>
 
   @override
   Widget build(BuildContext context) {
-    final reduced = widget.reduced || MediaQuery.disableAnimationsOf(context);
+    final quality = GlassScope.qualityOf(context);
+    final reduced =
+        widget.reduced ||
+        MediaQuery.disableAnimationsOf(context) ||
+        quality == GlassQuality.performance;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onVerticalDragEnd: widget.onVerticalDragEnd,
@@ -369,11 +458,16 @@ class _ArtworkDragState extends State<ArtworkDrag>
               animation: _drag,
               child: widget.child,
               builder: (_, child) => Transform.translate(
-                offset: Offset(34 * _drag.value, 0),
-                child: Transform.rotate(
-                  angle: _drag.value * .045,
-                  child: child,
+                offset: Offset(
+                  (quality == GlassQuality.ultra ? 34 : 18) * _drag.value,
+                  0,
                 ),
+                child: quality == GlassQuality.ultra
+                    ? Transform.rotate(
+                        angle: _drag.value * .045,
+                        child: child,
+                      )
+                    : child,
               ),
             ),
     );

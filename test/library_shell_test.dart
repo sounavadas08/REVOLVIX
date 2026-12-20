@@ -11,8 +11,13 @@ import 'package:revolvix/design_system/liquid_glass.dart';
 import 'package:revolvix/design_system/music_components.dart';
 import 'package:revolvix/design_system/music_motion.dart';
 import 'package:revolvix/features/library/local_library.dart';
+import 'package:revolvix/features/online/cloud_account.dart';
+import 'package:revolvix/features/online/library_sync.dart';
+import 'package:revolvix/features/online/remote_playback.dart';
+import 'package:revolvix/features/online/sync_models.dart';
 import 'package:revolvix/features/playback/playback_controller.dart';
 import 'package:revolvix/features/playback/player_view.dart';
+import 'package:revolvix/features/playback/song_radio.dart';
 import 'package:revolvix/features/providers/jiosaavn_metadata_provider.dart';
 import 'package:revolvix/features/providers/online_search_controller.dart';
 import 'package:revolvix/features/providers/provider_contracts.dart';
@@ -33,7 +38,12 @@ class _FakeAudioPlayer implements AudioPlayer {
   int? _currentIndex;
   int _sourceCount = 0;
   bool _playing = false;
-  final ProcessingState _processingState = ProcessingState.ready;
+  ProcessingState _processingState = ProcessingState.ready;
+  void finish() {
+    _processingState = ProcessingState.completed;
+    _stateController.add(PlayerState(_playing, _processingState));
+  }
+
   final Duration _duration = const Duration(seconds: 10);
   Duration _position = Duration.zero;
   bool _shuffle = false;
@@ -104,6 +114,7 @@ class _FakeAudioPlayer implements AudioPlayer {
     Duration? initialPosition,
     ShuffleOrder? shuffleOrder,
   }) async {
+    _processingState = ProcessingState.ready;
     _sourceCount = children.length;
     _currentIndex = initialIndex ?? 0;
     _position = initialPosition ?? Duration.zero;
@@ -206,7 +217,12 @@ class _FakeAudioPlayer implements AudioPlayer {
 
 class _PlaylistProvider extends JioSaavnMetadataProvider {
   @override
-  Future<Map<String, List<SaavnCollection>>> browseHome() async => {};
+  Future<Map<String, List<SaavnCollection>>> browseHome() async {
+    homeLoads++;
+    return {};
+  }
+
+  int homeLoads = 0;
 
   @override
   Future<List<SaavnCollection>> searchPlaylists(String query) async => [
@@ -219,18 +235,126 @@ class _PlaylistProvider extends JioSaavnMetadataProvider {
   ];
 
   @override
-  Future<List<CatalogItem>> collectionTracks(SaavnCollection collection) async =>
-      [
-        CatalogItem(
-          source: ProviderSource.jiosaavn,
-          externalId: 'song',
-          title: 'Song from ${collection.id}',
-          artist: 'Guest',
-        ),
-      ];
+  Future<List<CatalogItem>> collectionTracks(
+    SaavnCollection collection,
+  ) async => [
+    CatalogItem(
+      source: ProviderSource.jiosaavn,
+      externalId: 'song',
+      title: 'Song from ${collection.id}',
+      artist: 'Guest',
+    ),
+  ];
+}
+
+class _EmptyAccount extends Fake implements CloudAccount {
+  @override
+  final sync = _EmptySync();
+}
+
+class _EmptySync extends Fake implements LibrarySync {
+  @override
+  String get owner => 'signed-in';
+  @override
+  bool get active => true;
+  @override
+  String get deviceId => 'fixture';
+  @override
+  SyncStatus get status => SyncStatus.waiting;
+  @override
+  List<CloudResume> get history => const [];
+  @override
+  void addListener(VoidCallback listener) {}
+  @override
+  void removeListener(VoidCallback listener) {}
 }
 
 void main() {
+  testWidgets('Jump back in keeps guest plays out of empty account history', (
+    tester,
+  ) async {
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('revolvix-jump-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final library = (await tester.runAsync(() => LocalLibrary.open(root)))!;
+    addTearDown(library.close);
+    library.saveSetting(
+      'guest-recent-saavn',
+      '[{"id":"fixture","title":"Guest track","artist":"Artist","album":""}]',
+    );
+    final playback = PlaybackController(library, player: _FakeAudioPlayer());
+    addTearDown(playback.dispose);
+    final search = OnlineSearchController(jiosaavn: _PlaylistProvider());
+    addTearDown(search.dispose);
+    Widget home(CloudAccount? account) => MaterialApp(
+      home: LibraryShell(
+        library: library,
+        playback: playback,
+        search: search,
+        account: account,
+      ),
+    );
+    await tester.pumpWidget(home(null));
+    await tester.pumpAndSettle();
+    expect(find.text('Guest track'), findsWidgets);
+    await tester.pumpWidget(home(_EmptyAccount()));
+    await tester.pumpAndSettle();
+    expect(find.text('Jump back in'), findsOneWidget);
+    expect(find.text('Guest track'), findsNothing);
+  });
+
+  testWidgets('Home refreshes and back from Library returns Home before exit', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 905);
+    addTearDown(tester.view.reset);
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('revolvix-back-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final library = (await tester.runAsync(() => LocalLibrary.open(root)))!;
+    addTearDown(library.close);
+    final playback = PlaybackController(library, player: _FakeAudioPlayer());
+    addTearDown(playback.dispose);
+    final provider = _PlaylistProvider();
+    final search = OnlineSearchController(jiosaavn: provider);
+    addTearDown(search.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryShell(
+          library: library,
+          playback: playback,
+          search: search,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Retry JioSaavn'),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const PageStorageKey('mobile-home')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    final count = provider.homeLoads;
+    await tester.tap(find.text('Retry JioSaavn'));
+    await tester.pumpAndSettle();
+    expect(provider.homeLoads, greaterThan(count));
+    await tester.tap(find.bySemanticsLabel('Library'));
+    await tester.pumpAndSettle();
+    expect(find.text('Spotify playlist links'), findsOneWidget);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const PageStorageKey('mobile-home')), findsOneWidget);
+    expect(find.text('Spotify playlist links'), findsNothing);
+    expect(await tester.binding.handlePopRoute(), isFalse);
+  });
   testWidgets('Playlist search opens JioSaavn tracks without song matches', (
     tester,
   ) async {
@@ -249,7 +373,11 @@ void main() {
     addTearDown(search.dispose);
     await tester.pumpWidget(
       MaterialApp(
-        home: LibraryShell(library: library, playback: playback, search: search),
+        home: LibraryShell(
+          library: library,
+          playback: playback,
+          search: search,
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -292,6 +420,93 @@ void main() {
       playback.dispose();
       library.close();
       await root.delete(recursive: true);
+    });
+    test(
+      'autoplay waits until the last track, excludes the queue and starts once',
+      () async {
+        final engine = playback.player as _FakeAudioPlayer;
+        var mixes = 0;
+        playback.radioSource = (seed, excluded) async {
+          mixes++;
+          expect(excluded, containsAll(['jiosaavn:a', 'jiosaavn:b']));
+          final item = song('c');
+          return [RemoteQueueEntry(item, await resolve(item))];
+        };
+        await playback.playCatalogPlaylist(
+          [song('a'), song('b')],
+          0,
+          playlistId: 'A',
+          resolve: resolve,
+        );
+        expect(await playback.startRadio(automatic: true), isFalse);
+        await playback.next();
+        await Future<void>.delayed(Duration.zero);
+        engine.finish();
+        engine.finish();
+        await Future<void>.delayed(Duration.zero);
+        expect(mixes, 1);
+        expect(playback.activeId, 'jiosaavn:c');
+        library.saveSetting('autoplay-radio', 'off');
+        engine.finish();
+        await Future<void>.delayed(Duration.zero);
+        expect(mixes, 1);
+      },
+    );
+    test('local radio uses matching genre tags and omits the seed', () async {
+      final catalog = OnlineSearchController();
+      addTearDown(catalog.dispose);
+      for (final (name, frequency, genre) in [
+        ('seed', 440, 'Jazz'),
+        ('match', 550, 'jazz'),
+        ('other', 660, 'Rock'),
+      ]) {
+        final file = File('${root.path}/$name.wav');
+        await file.writeAsBytes(testWave(frequency: frequency));
+        await library.importFiles([XFile(file.path)], genre: genre);
+      }
+      final seed = library.tracks().singleWhere((t) => t.title == 'seed');
+      final mix = await SongRadio(
+        library,
+        catalog,
+      ).mix(LocalQueueEntry(seed), {seed.id});
+      expect(mix.single.title, 'match');
+    });
+    test('guest history saves card metadata without stream URLs', () async {
+      await playback.playCatalogItem(song('a'), await resolve(song('a')));
+      expect(playback.guestRecent.single.title, 'a');
+      expect(
+        library.setting('guest-recent-saavn'),
+        isNot(contains('example.invalid')),
+      );
+      playback.onCheckpoint = (_, _) {};
+      await playback.playCatalogItem(song('b'), await resolve(song('b')));
+      expect(playback.guestRecent.single.title, 'a');
+    });
+    test('radio cannot replace a new selection', () async {
+      final pending = Completer<List<QueueEntry>>();
+      playback.radioSource = (_, _) => pending.future;
+      await playback.playCatalogItem(song('a'), await resolve(song('a')));
+      final request = playback.startRadio();
+      await playback.playCatalogItem(song('b'), await resolve(song('b')));
+      pending.complete([RemoteQueueEntry(song('c'), await resolve(song('c')))]);
+      expect(await request, isFalse);
+      expect(playback.activeId, 'jiosaavn:b');
+    });
+    test('remote control applies pause only to its original track', () async {
+      await playback.playCatalogItem(song('a'), await resolve(song('a')));
+      final received = Completer<void>();
+      var calls = 0;
+      final publisher = PlaybackPublisher(playback, (action, data) async {
+        expect(action, 'publish');
+        expect(data['title'], 'a');
+        if (calls++ == 0) return {'command': 'pause'};
+        expect(data['playing'], isFalse);
+        received.complete();
+        return {};
+      });
+      addTearDown(publisher.dispose);
+      await received.future.timeout(const Duration(seconds: 2));
+      expect(playback.playing, isFalse);
     });
     test(
       'selected song queues the complete collection in order and advances',
@@ -502,6 +717,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(library.setting('glass-quality'), mode.name);
     }
+    final effects = find.text('Glass effects');
+    await tester.scrollUntilVisible(
+      effects,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(effects), alignment: .5);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Glass effects'));
     await tester.pumpAndSettle();
     expect(quality, findsNothing);
@@ -532,6 +755,8 @@ void main() {
         home: LibraryShell(library: library, playback: playback),
       ),
     );
+    expect(find.text('Jump back in'), findsOneWidget);
+    expect(find.text('Liked Songs'), findsOneWidget);
     expect(find.text('Quick Picks'), findsOneWidget);
     expect(find.text('Studio take'), findsOneWidget);
     await tester.ensureVisible(find.text('Liked'));
@@ -548,7 +773,7 @@ void main() {
     await tester.tap(find.text('All'));
     await tester.pumpAndSettle();
     expect(find.text('Studio take'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.search_rounded));
+    await tester.tap(find.bySemanticsLabel('Search'));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(TextField));
     await tester.pumpAndSettle();

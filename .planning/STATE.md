@@ -1,5 +1,11 @@
 # Project state
 
+20 December 2026. [Final combined patch](phases/07-providers/06-RADIO-AND-DEVICES.md#combined-home-patch) isolates guest and account history on Jump back in and constrains desktop navigation labels. All 63 tests passed. The patched personal APK, Windows installer and checksums are in .final.
+
+20 December 2026. UI tiers, GPU stability, smoother transitions, and Home Jump back in: Ultra (liquid glass + full spring/ripple/Lottie motion), Balanced (frosted glass without shaders, minimal motion), Performance (no glass blur/shadow/rim, basic fade/slide motion), defensive shader fallbacks, clamped artwork decoding, and Jump back in shelf at the top of mobile and desktop Home. Zero analyzer issues, 62/62 Flutter tests passed (61 in full run + targeted rerun of the Settings theme test), Android profile APK and Windows release rebuilt. Low-end physical GPU check remains open.
+
+20 December 2026. [Song Radio and connected playback](phases/07-providers/06-RADIO-AND-DEVICES.md) adds automatic continuation, live Home refresh, Back to Home, Library playlist links and artwork history. The hosted playback migration passed authenticated fixture checks. Two-device UI playback and live Spotify consent remain interactive checks.
+
 20 December 2026. [Combined personal builds](phases/07-providers/05-PLAYLIST-SEARCH.md) include JioSaavn playlist search and Antigravity's frosted navigation and mini-player updates. The verified APK and Windows installer are in .final.
 
 20 December 2026. [JioSaavn playlist search](phases/07-providers/05-PLAYLIST-SEARCH.md) now shows playlists in mixed results and a dedicated filter. Live search and track retrieval, 53 Flutter tests, and Android and Windows builds passed.

@@ -64,7 +64,7 @@ class CatalogItem {
     coverPath: track.coverPath,
     sha256: track.id,
     streamable: true,
-    genre: track.artist.isNotEmpty ? null : '', // Genre not available from local tags in current impl
+    genre: track.genre,
   );
 
   factory CatalogItem.fromCloud(TrackMetadata meta) => CatalogItem(

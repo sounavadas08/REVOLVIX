@@ -33,6 +33,14 @@ ThemeData revolvixTheme(Brightness brightness) {
   return ThemeData(
     colorScheme: scheme,
     scaffoldBackgroundColor: scheme.surface,
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: {
+        ...const PageTransitionsTheme().builders,
+        TargetPlatform.android: const FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.windows: const FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.linux: const FadeForwardsPageTransitionsBuilder(),
+      },
+    ),
   );
 }
 
@@ -177,13 +185,11 @@ class LiquidGlassContainer extends StatelessWidget {
   ) {
     final corners = BorderRadius.circular(radius);
     final light = Theme.of(context).brightness == Brightness.light;
-    final applyBlur = enabled && frosted;
-    final clear =
-        applyBlur &&
-        (strength > 0 || opticalRim) &&
-        quality != GlassQuality.performance;
+    final performance = quality == GlassQuality.performance;
+    final applyBlur = enabled && frosted && !performance;
+    final clear = applyBlur && (strength > 0 || opticalRim);
     final shade = artwork ?? tint;
-    final colors = !enabled
+    final colors = !enabled || performance
         ? (light
               ? const [Color(0xfffffaea), Color(0xffeee6cf)]
               : const [Color(0xff24252b), Color(0xff18191e)])
@@ -232,7 +238,7 @@ class LiquidGlassContainer extends StatelessWidget {
           border: Border.all(
             color:
                 borderColor ??
-                (!frosted
+                (!frosted || performance
                     ? (light
                           ? const Color(0x18000000)
                           : const Color(0x1cffffff))
@@ -248,7 +254,7 @@ class LiquidGlassContainer extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: corners,
-        boxShadow: frosted
+        boxShadow: applyBlur
             ? const [
                 BoxShadow(
                   color: Color(0x4202040a),
@@ -407,17 +413,37 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
   @override
   void initState() {
     super.initState();
-    _shader = widget.program?.fragmentShader();
+    _initShader();
     _updateMotion();
     _readArtwork();
+  }
+
+  void _initShader() {
+    _shader?.dispose();
+    try {
+      _shader = widget.program?.fragmentShader();
+    } on Object {
+      _shader = null;
+    }
+  }
+
+  GlassQuality _quality = GlassQuality.balanced;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = GlassScope.qualityOf(context);
+    if (_quality != next) {
+      _quality = next;
+      _updateMotion();
+    }
   }
 
   @override
   void didUpdateWidget(covariant AmbientArtworkBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.program != widget.program) {
-      _shader?.dispose();
-      _shader = widget.program?.fragmentShader();
+      _initShader();
     }
     _updateMotion();
     if (oldWidget.artworkPath != widget.artworkPath ||
@@ -433,6 +459,7 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
     final animate =
         widget.effects &&
         !widget.reduceMotion &&
+        _quality == GlassQuality.ultra &&
         _shader != null &&
         !_hasArtwork;
     if (animate && !_motion.isAnimating) _motion.repeat();
@@ -480,14 +507,20 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
   @override
   Widget build(BuildContext context) {
     final light = Theme.of(context).brightness == Brightness.light;
+    final quality = GlassScope.qualityOf(context);
     final path = widget.artworkPath;
     final url = widget.artworkUrl;
-    if (widget.effects && (path != null || url != null)) {
+    if (widget.effects &&
+        quality != GlassQuality.performance &&
+        (path != null || url != null)) {
+      final ultra = quality == GlassQuality.ultra;
       final base = light
           ? const Color(0xfff3ead5)
           : widget.immersive
           ? const Color(0xff090c14)
           : canvasColor;
+      final blurSigma = ultra ? 38.0 : 28.0;
+      final cacheWidth = ultra ? 96 : 64;
       return RepaintBoundary(
         child: Stack(
           fit: StackFit.expand,
@@ -496,15 +529,15 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
             ClipRect(
               child: ImageFiltered(
                 imageFilter: ui.ImageFilter.blur(
-                  sigmaX: 38,
-                  sigmaY: 38,
+                  sigmaX: blurSigma,
+                  sigmaY: blurSigma,
                   tileMode: TileMode.clamp,
                 ),
                 child: path != null
                     ? Image.file(
                         File(path),
                         fit: BoxFit.cover,
-                        cacheWidth: 96,
+                        cacheWidth: cacheWidth,
                         gaplessPlayback: true,
                         filterQuality: FilterQuality.low,
                         errorBuilder: (_, _, _) => const SizedBox(),
@@ -512,7 +545,7 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
                     : Image.network(
                         url!,
                         fit: BoxFit.cover,
-                        cacheWidth: 96,
+                        cacheWidth: cacheWidth,
                         gaplessPlayback: true,
                         filterQuality: FilterQuality.low,
                         errorBuilder: (_, _, _) => const SizedBox(),
@@ -532,10 +565,10 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
         ),
       );
     }
-    return _ambient(context);
+    return _ambient(context, quality);
   }
 
-  Widget _ambient(BuildContext context) {
+  Widget _ambient(BuildContext context, GlassQuality quality) {
     if (Theme.of(context).brightness == Brightness.light) {
       return const DecoratedBox(
         decoration: BoxDecoration(
@@ -547,7 +580,8 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
         ),
       );
     }
-    final shader = widget.effects ? _shader : null;
+    final shader =
+        widget.effects && quality == GlassQuality.ultra ? _shader : null;
     if (shader != null) {
       return RepaintBoundary(
         child: CustomPaint(
@@ -824,7 +858,9 @@ class RevolvixMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cacheWidth = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
+    final cacheWidth = (size * MediaQuery.devicePixelRatioOf(context))
+        .ceil()
+        .clamp(1, 512);
     // A fallback glyph is drawn only if the asset fails to load, so the
     // splash screen never depends on asset decoding succeeding.
     return ConstrainedBox(
@@ -904,7 +940,9 @@ class TrackArtwork extends StatelessWidget {
       ),
       child: Center(child: RevolvixMark(size: size * .55)),
     );
-    final cacheWidth = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
+    final cacheWidth = (size * MediaQuery.devicePixelRatioOf(context))
+        .ceil()
+        .clamp(1, 1024);
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: SizedBox.square(

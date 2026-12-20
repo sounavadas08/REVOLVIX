@@ -25,6 +25,7 @@ class LibraryBrowserView extends StatefulWidget {
     required this.importing,
     required this.onLibraryChanged,
     required this.onNotice,
+    this.onSpotify,
     this.initialTab = LibraryTab.songs,
     this.portraits = const {},
   });
@@ -45,6 +46,7 @@ class LibraryBrowserView extends StatefulWidget {
   final bool importing;
   final VoidCallback onLibraryChanged;
   final void Function(String message) onNotice;
+  final VoidCallback? onSpotify;
   final LibraryTab initialTab;
   final Map<String, String> portraits;
 
@@ -90,6 +92,15 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
               ),
           ],
         ),
+        if (widget.onSpotify != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              icon: const Icon(Icons.add_link_rounded),
+              label: const Text('Spotify playlist links'),
+              onPressed: widget.onSpotify,
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 7, 4, 12),
           child: Text(switch (_tab) {

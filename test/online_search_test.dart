@@ -255,80 +255,135 @@ void main() {
     expect(File(library.tracks().single.path).existsSync(), isTrue);
   });
 
-  test('JioSaavn playlists can match without songs and open in order', () async {
-    final calls = <String>[];
-    final row = {
-      'id': '42',
-      'type': 'playlist',
-      'title': 'Rain &amp; Sun',
-      'subtitle': '2 Songs',
-      'perma_url': 'https://www.jiosaavn.com/featured/rain/abc',
-    };
-    final controller = OnlineSearchController(
-      jiosaavn: JioSaavnMetadataProvider(
-        clientFactory: () => _FakeHttpClient((uri, _) {
-          final call = uri.queryParameters['__call']!;
-          calls.add(call);
-          if (call == 'playlist.getDetails') {
-            expect(uri.queryParameters['listid'], '42');
+  test(
+    'JioSaavn playlists can match without songs and open in order',
+    () async {
+      final calls = <String>[];
+      final row = {
+        'id': '42',
+        'type': 'playlist',
+        'title': 'Rain &amp; Sun',
+        'subtitle': '2 Songs',
+        'perma_url': 'https://www.jiosaavn.com/featured/rain/abc',
+      };
+      final controller = OnlineSearchController(
+        jiosaavn: JioSaavnMetadataProvider(
+          clientFactory: () => _FakeHttpClient((uri, _) {
+            final call = uri.queryParameters['__call']!;
+            calls.add(call);
+            if (call == 'playlist.getDetails') {
+              expect(uri.queryParameters['listid'], '42');
+              return (
+                status: 200,
+                body: jsonEncode({
+                  'id': '42',
+                  'list': [
+                    for (final id in ['b', 'a'])
+                      {
+                        'id': id,
+                        'type': 'song',
+                        'title': id,
+                        'perma_url': 'https://www.jiosaavn.com/song/rain/$id',
+                      },
+                  ],
+                }),
+              );
+            }
+            if (uri.queryParameters['q'] == 'broken') {
+              return (status: 503, body: '');
+            }
+            expect(uri.queryParameters['q'], 'rain');
             return (
               status: 200,
               body: jsonEncode({
-                'id': '42',
-                'list': [
-                  for (final id in ['b', 'a'])
-                    {
-                      'id': id,
-                      'type': 'song',
-                      'title': id,
-                      'perma_url': 'https://www.jiosaavn.com/song/rain/$id',
-                    },
+                'results': [
+                  if (call == 'search.getPlaylistResults') ...[
+                    row,
+                    row,
+                    {...row, 'id': 'invalid'},
+                    {...row, 'id': '43', 'type': 'album'},
+                    {...row, 'id': '44', 'perma_url': 'https://example.org/'},
+                  ],
                 ],
               }),
             );
-          }
-          if (uri.queryParameters['q'] == 'broken') {
-            return (status: 503, body: '');
-          }
-          expect(uri.queryParameters['q'], 'rain');
-          return (
-            status: 200,
-            body: jsonEncode({
-              'results': [
-                if (call == 'search.getPlaylistResults') ...[
-                  row,
-                  row,
-                  {...row, 'id': 'invalid'},
-                  {...row, 'id': '43', 'type': 'album'},
-                  {...row, 'id': '44', 'perma_url': 'https://example.org/'},
-                ],
-              ],
-            }),
-          );
-        }),
-      ),
-    );
-    addTearDown(controller.dispose);
-    await controller.searchOnline(' rain ', scope: SearchScope.jiosaavn);
-    expect(controller.onlineItems, isEmpty);
-    expect(controller.onlineError, isNull);
-    final playlist = controller.playlists.single;
-    expect(playlist.title, 'Rain & Sun');
-    expect(playlist.subtitle, '2 Songs');
-    final songs = await controller.collectionTracks(playlist);
-    expect(songs.map((item) => item.externalId), ['b', 'a']);
-    calls.clear();
-    await controller.searchOnline('rain', scope: SearchScope.playlists);
-    expect(calls, ['search.getPlaylistResults']);
-    expect(controller.playlists.single.id, '42');
-    final pending = controller.searchOnline('rain', scope: SearchScope.playlists);
-    controller.clearOnline();
-    await pending;
-    expect(controller.playlists, isEmpty);
-    await controller.searchOnline('broken', scope: SearchScope.playlists);
-    expect(controller.onlineError, contains('playlist search unavailable'));
-  });
+          }),
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.searchOnline(' rain ', scope: SearchScope.jiosaavn);
+      expect(controller.onlineItems, isEmpty);
+      expect(controller.onlineError, isNull);
+      final playlist = controller.playlists.single;
+      expect(playlist.title, 'Rain & Sun');
+      expect(playlist.subtitle, '2 Songs');
+      final songs = await controller.collectionTracks(playlist);
+      expect(songs.map((item) => item.externalId), ['b', 'a']);
+      calls.clear();
+      await controller.searchOnline('rain', scope: SearchScope.playlists);
+      expect(calls, ['search.getPlaylistResults']);
+      expect(controller.playlists.single.id, '42');
+      final pending = controller.searchOnline(
+        'rain',
+        scope: SearchScope.playlists,
+      );
+      controller.clearOnline();
+      await pending;
+      expect(controller.playlists, isEmpty);
+      await controller.searchOnline('broken', scope: SearchScope.playlists);
+      expect(controller.onlineError, contains('playlist search unavailable'));
+    },
+  );
 
+  test('radio excludes the seed, duplicates and foreign links and fetches only requested covers', () async {
+    Map<String, String> row(String id) => {
+      'type': 'song',
+      'id': id,
+      'title': 'Track $id',
+      'image': 'https://c.saavncdn.com/covers/$id.jpg',
+      'perma_url': 'https://www.jiosaavn.com/s/song/test/$id',
+    };
+    final provider = JioSaavnMetadataProvider(
+      clientFactory: () => _FakeHttpClient((uri, _) {
+        final q = uri.queryParameters;
+        switch (q['__call']) {
+          case 'webradio.createEntityStation':
+            expect(q['entity_id'], '["seed"]');
+            return (status: 200, body: '{"stationid":"fixture"}');
+          case 'webradio.getSong':
+            expect(q['stationid'], 'fixture');
+            return (
+              status: 200,
+              body: jsonEncode({
+                '0': {'song': row('seed')},
+                '1': {'song': row('next')},
+                '2': {'song': row('next')},
+                '3': {
+                  'song': {
+                    ...row('invalid'),
+                    'perma_url': 'https://example.org/song/bad',
+                  },
+                },
+              }),
+            );
+          case 'song.getDetails':
+            expect(q['pids'], 'next');
+            return (
+              status: 200,
+              body: jsonEncode({
+                'songs': [row('next'), row('other')],
+              }),
+            );
+          default:
+            fail('Unexpected request');
+        }
+      }),
+    );
+    expect((await provider.radio('seed')).single.externalId, 'next');
+    expect(await provider.covers(['next', 'next', 'bad/id']), {
+      'next': 'https://c.saavncdn.com/covers/next.jpg',
+    });
+  });
   test('JioSaavn Home preserves official chart and track order', () async {
     final provider = JioSaavnMetadataProvider(
       clientFactory: () => _FakeHttpClient((uri, _) {

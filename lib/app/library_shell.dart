@@ -88,6 +88,7 @@ class _LibraryShellState extends State<LibraryShell> {
   bool _previewSignedIn = true;
   final _libraryVersion = ValueNotifier<int>(0);
   _Page _page = _Page.home;
+  int _tabDirection = 1;
   SearchScope _searchScope = SearchScope.all;
   Timer? _searchDebounce;
   OnlineSearchController? _ownedSearch;
@@ -97,6 +98,19 @@ class _LibraryShellState extends State<LibraryShell> {
   );
   late bool _reduceMotion = widget.library.setting('reduce-motion') == 'on';
   late List<LocalTrack> _tracks = widget.library.tracks();
+  late Set<String> _likedIds = {
+    for (final track in _tracks)
+      if (track.liked) track.id,
+  };
+  int _snapshotVersion = -1;
+  bool _snapshotSignedIn = false;
+  String? _playbackSnapshotKey;
+  List<LocalTrack> _cachedRecent = const [];
+  List<LocalArtist> _cachedArtists = const [];
+  List<LocalAlbum> _cachedAlbums = const [];
+  List<LocalPlaylist> _cachedPlaylists = const [];
+  Map<String, List<LocalTrack>> _cachedGenres = const {};
+  ResumePoint? _cachedResume;
   bool _importing = false;
   final _expandedDock = ValueNotifier(false);
   bool _playerOpen = false;
@@ -119,7 +133,7 @@ class _LibraryShellState extends State<LibraryShell> {
     _searchFocus.addListener(_updateSearchFocus);
     _searchOwner = _sync?.owner;
     _sync?.addListener(_updateCloud);
-    _onlineSearch.addListener(_updateCloud);
+    _onlineSearch.addListener(_updateSearch);
   }
 
   @override
@@ -131,8 +145,8 @@ class _LibraryShellState extends State<LibraryShell> {
     }
     if (oldWidget.search != widget.search) {
       _homeCatalog = null;
-      (oldWidget.search ?? _ownedSearch)?.removeListener(_updateCloud);
-      _onlineSearch.addListener(_updateCloud);
+      (oldWidget.search ?? _ownedSearch)?.removeListener(_updateSearch);
+      _onlineSearch.addListener(_updateSearch);
     }
   }
 
@@ -146,6 +160,10 @@ class _LibraryShellState extends State<LibraryShell> {
       _onlineSearch.clearOnline();
     }
     setState(() {});
+  }
+
+  void _updateSearch() {
+    if (_page == _Page.search) setState(() {});
   }
 
   void _updateSearchFocus() => setState(() {});
@@ -195,7 +213,41 @@ class _LibraryShellState extends State<LibraryShell> {
 
   void _refreshTracks() {
     _libraryVersion.value++;
-    setState(() => _tracks = library.tracks());
+    setState(() {
+      _tracks = library.tracks();
+      _likedIds = {
+        for (final track in _tracks)
+          if (track.liked) track.id,
+      };
+    });
+  }
+
+  void _ensureHomeSnapshot() {
+    final version = _libraryVersion.value;
+    final signedIn = _sync?.active == true;
+    final pbKey = '${playback.activeId}:${playback.playing}';
+    if (_snapshotVersion != version) {
+      _snapshotVersion = version;
+      _cachedArtists = library.artists();
+      _cachedAlbums = library.albums();
+      _cachedPlaylists = library.playlists();
+      _cachedGenres = library.genres();
+      _snapshotSignedIn = signedIn;
+      _playbackSnapshotKey = pbKey;
+      _cachedRecent = signedIn
+          ? const <LocalTrack>[]
+          : library.recentlyPlayed();
+      _cachedResume = signedIn ? null : library.resumePoint();
+      return;
+    }
+    if (_snapshotSignedIn != signedIn || _playbackSnapshotKey != pbKey) {
+      _snapshotSignedIn = signedIn;
+      _playbackSnapshotKey = pbKey;
+      _cachedRecent = signedIn
+          ? const <LocalTrack>[]
+          : library.recentlyPlayed();
+      _cachedResume = signedIn ? null : library.resumePoint();
+    }
   }
 
   void _navigate(_Page page) {
@@ -204,13 +256,25 @@ class _LibraryShellState extends State<LibraryShell> {
     _resolvingKey = null;
     if (_page == _Page.search) _rememberSearch();
     FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _page = page);
+    const order = [
+      _Page.home,
+      _Page.search,
+      _Page.library,
+      _Page.liked,
+      _Page.settings,
+    ];
+    final from = order.indexOf(_page);
+    final to = order.indexOf(page);
+    setState(() {
+      _tabDirection = to >= from ? 1 : -1;
+      _page = page;
+    });
   }
 
   bool _isTrackLiked(LocalTrack track) {
     final sync = _sync;
     if (sync != null && sync.active) return sync.isLiked(track.id);
-    return _tracks.any((item) => item.id == track.id && item.liked);
+    return _likedIds.contains(track.id);
   }
 
   void _toggleTrackLike(LocalTrack track) {
@@ -222,7 +286,13 @@ class _LibraryShellState extends State<LibraryShell> {
     } else {
       library.setLiked(track.id, !liked);
       _libraryVersion.value++;
-      setState(() => _tracks = library.tracks());
+      setState(() {
+        _tracks = library.tracks();
+        _likedIds = {
+          for (final item in _tracks)
+            if (item.liked) item.id,
+        };
+      });
     }
   }
 
@@ -597,19 +667,26 @@ class _LibraryShellState extends State<LibraryShell> {
                                 : 0,
                             left: gutter,
                             right: gutter,
-                            child: AnimatedSwitcher(
-                              duration: reduced
-                                  ? Duration.zero
-                                  : motionDuration,
-                              reverseDuration: reduced
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 160),
-                              switchInCurve: Curves.easeOutCubic,
-                              switchOutCurve: Curves.easeInCubic,
-                              transitionBuilder: pageTransition,
-                              child: KeyedSubtree(
-                                key: ValueKey(_page),
-                                child: _screen(false),
+                            child: RepaintBoundary(
+                              child: AnimatedSwitcher(
+                                duration: reduced
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 280),
+                                reverseDuration: reduced
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 200),
+                                switchInCurve: Curves.easeOutCubic,
+                                switchOutCurve: Curves.easeInCubic,
+                                transitionBuilder: (child, animation) =>
+                                    horizontalPageTransition(
+                                      child,
+                                      animation,
+                                      _tabDirection,
+                                    ),
+                                child: KeyedSubtree(
+                                  key: ValueKey(_page),
+                                  child: _screen(false),
+                                ),
                               ),
                             ),
                           ),
@@ -716,7 +793,8 @@ class _LibraryShellState extends State<LibraryShell> {
     bool collapse = false,
   }) => ListenableBuilder(
     listenable: Listenable.merge([playback, _expandedDock]),
-    builder: (context, _) {
+    child: _mobileNavigation(reduced),
+    builder: (context, navBar) {
       final showTransport =
           allowExpansion &&
           _expandedDock.value &&
@@ -776,7 +854,7 @@ class _LibraryShellState extends State<LibraryShell> {
           ),
           Row(
             children: [
-              Expanded(child: _mobileNavigation(reduced)),
+              Expanded(child: navBar!),
               if (playback.hasTrack && !showTransport) ...[
                 const SizedBox(width: 10),
                 MiniPlayer.inline(
@@ -1019,13 +1097,7 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   Widget _screen(bool wide) => switch (_page) {
-    _Page.home =>
-      wide
-          ? _home(true)
-          : ListenableBuilder(
-              listenable: playback,
-              builder: (_, _) => _mobileHome(),
-            ),
+    _Page.home => wide ? _home(true) : _mobileHome(),
 
     _Page.search => _searchView(wide),
     _Page.library => LibraryBrowserView(
@@ -1091,8 +1163,8 @@ class _LibraryShellState extends State<LibraryShell> {
       width: width,
       child: LiquidGlassContainer(
         effects: _effects,
+        frosted: false,
         radius: 16,
-        blurSigma: 12,
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
@@ -1356,13 +1428,12 @@ class _LibraryShellState extends State<LibraryShell> {
         child: _home(false),
       );
     }
+    _ensureHomeSnapshot();
     final tracks = _tracks;
-    final recent = _sync?.active == true
-        ? const <LocalTrack>[]
-        : library.recentlyPlayed();
-    final artists = library.artists();
-    final albums = library.albums();
-    final playlists = library.playlists();
+    final recent = _cachedRecent;
+    final artists = _cachedArtists;
+    final albums = _cachedAlbums;
+    final playlists = _cachedPlaylists;
     final hour = DateTime.now().hour;
     final daypart = switch (hour) {
       < 5 => 'late-night',
@@ -1377,7 +1448,7 @@ class _LibraryShellState extends State<LibraryShell> {
         .toSet()
         .take(3)
         .join(', ');
-    final resume = _sync?.active == true ? null : library.resumePoint();
+    final resume = _cachedResume;
     return ListView(
       key: const PageStorageKey('mobile-home'),
       padding: const EdgeInsets.only(top: 65, bottom: 105),
@@ -1501,7 +1572,7 @@ class _LibraryShellState extends State<LibraryShell> {
           if (widget.preview)
             _previewMixes(tracks)
           else
-            _genrePlaylists(library.genres()),
+            _genrePlaylists(_cachedGenres),
         ],
         if (widget.preview) ...[
           const SectionHeader(
@@ -1555,7 +1626,13 @@ class _LibraryShellState extends State<LibraryShell> {
           _previewVideos('videos', tracks.reversed.toList()),
         ] else
           _catalogShelves(false),
-        if (resume != null && !playback.hasTrack) _localResumeCard(resume),
+        if (resume != null)
+          ListenableBuilder(
+            listenable: playback,
+            builder: (_, _) => playback.hasTrack
+                ? const SizedBox.shrink()
+                : _localResumeCard(resume),
+          ),
       ],
     );
   }
@@ -1769,111 +1846,115 @@ class _LibraryShellState extends State<LibraryShell> {
     );
   }
 
-  Widget _home(bool wide) => ListenableBuilder(
-    listenable: playback,
-    builder: (context, _) {
-      if (!wide && _homeFilter == _HomeFilter.liked) return _likedView(wide);
-      final signedIn = _sync?.active == true;
-      final history = signedIn ? _sync!.history : const <CloudResume>[];
-      if (!wide && _homeFilter == _HomeFilter.recent) {
-        if (signedIn) {
-          return history.isEmpty
-              ? const Center(child: Text('Tracks you play appear here.'))
-              : ListView.builder(
-                  padding: const EdgeInsets.only(bottom: 104),
-                  itemCount: history.length,
-                  itemBuilder: (_, index) => _historyTile(history[index]),
-                );
-        }
-        return _trackList(
-          library.recentlyPlayed(),
-          heading: const SectionHeader(
-            'Recently played',
-            subtitle: 'Return to a favorite track',
-          ),
-          empty: 'Tracks you play appear here.',
-          bottomPadding: 104,
-        );
+  Widget _home(bool wide) {
+    if (!wide && _homeFilter == _HomeFilter.liked) return _likedView(wide);
+    _ensureHomeSnapshot();
+    final signedIn = _sync?.active == true;
+    final history = signedIn ? _sync!.history : const <CloudResume>[];
+    if (!wide && _homeFilter == _HomeFilter.recent) {
+      if (signedIn) {
+        return history.isEmpty
+            ? const Center(child: Text('Tracks you play appear here.'))
+            : ListView.builder(
+                padding: const EdgeInsets.only(bottom: 104),
+                itemCount: history.length,
+                itemBuilder: (_, index) => _historyTile(history[index]),
+              );
       }
-      if (!wide && _homeFilter == _HomeFilter.playlists) {
-        return LibraryBrowserView(
-          portraits: widget.preview ? previewPortraits : const {},
-          key: const ValueKey('home-playlists'),
-          library: library,
-          playback: playback,
-          tracks: _tracks,
-          effects: _effects,
-          buildTrackRow: _trackRow,
-          onOpenCollection: _openShelf,
-          onImport: () => _import(),
-          onImportFolder: () => _import(folder: true),
-          importing: _importing,
-          onLibraryChanged: _refreshTracks,
-          onNotice: _notice,
-          initialTab: LibraryTab.playlists,
-        );
-      }
-
-      final hour = DateTime.now().hour;
-      final greeting = hour < 12
-          ? 'Good morning'
-          : hour < 18
-          ? 'Good afternoon'
-          : 'Good evening';
-      final recent = signedIn ? const <LocalTrack>[] : library.recentlyPlayed();
-      final resume = signedIn ? null : library.resumePoint();
-      final active = playback.hasTrack;
-      final genres = library.genres();
-
-      return ListView(
-        padding: EdgeInsets.only(bottom: wide ? 20 : 104),
-        children: [
-          if (!widget.preview && spotifyImportEnabled) _imports,
-          if (!widget.preview) _catalogShelves(wide),
-          _section('Genre playlists', subtitle: 'Browse by style'),
-          _genrePlaylists(genres),
-          if (history.isNotEmpty) ...[
-            _section(
-              'Listening history',
-              subtitle: 'Music you played recently',
-            ),
-            for (final point in history.take(4)) _historyTile(point),
-          ],
-          LiquidGlassContainer(
-            radius: 32,
-            effects: _effects,
-            padding: const EdgeInsets.all(32),
-            child: Row(
-              children: [
-                Expanded(child: _welcome(greeting, resume, active)),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 25, vertical: 10),
-                  child: RevolvixMark(size: 145),
-                ),
-              ],
-            ),
-          ),
-          if (recent.isNotEmpty) ...[
-            _section('Recently played', subtitle: 'Return to a recent track'),
-            _trackRows(recent),
-          ],
-          if (_tracks.isNotEmpty) ...[
-            _section('Recently added', subtitle: 'New in your library'),
-            _trackRows(_tracks.take(6).toList()),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () => _navigate(_Page.library),
-                icon: const Icon(Icons.library_music_outlined, size: 18),
-                label: const Text('View library'),
-              ),
-            ),
-          ],
-        ],
+      return _trackList(
+        _cachedRecent,
+        heading: const SectionHeader(
+          'Recently played',
+          subtitle: 'Return to a favorite track',
+        ),
+        empty: 'Tracks you play appear here.',
+        bottomPadding: 104,
       );
-    },
-  );
+    }
+    if (!wide && _homeFilter == _HomeFilter.playlists) {
+      return LibraryBrowserView(
+        portraits: widget.preview ? previewPortraits : const {},
+        key: const ValueKey('home-playlists'),
+        library: library,
+        playback: playback,
+        tracks: _tracks,
+        effects: _effects,
+        buildTrackRow: _trackRow,
+        onOpenCollection: _openShelf,
+        onImport: () => _import(),
+        onImportFolder: () => _import(folder: true),
+        importing: _importing,
+        onLibraryChanged: _refreshTracks,
+        onNotice: _notice,
+        initialTab: LibraryTab.playlists,
+      );
+    }
+
+    final hour = DateTime.now().hour;
+    final greeting = hour < 12
+        ? 'Good morning'
+        : hour < 18
+        ? 'Good afternoon'
+        : 'Good evening';
+    final recent = _cachedRecent;
+    final resume = _cachedResume;
+    final genres = _cachedGenres;
+
+    return ListView(
+      padding: EdgeInsets.only(bottom: wide ? 20 : 104),
+      children: [
+        if (!widget.preview && spotifyImportEnabled) _imports,
+        if (!widget.preview) _catalogShelves(wide),
+        _section('Genre playlists', subtitle: 'Browse by style'),
+        _genrePlaylists(genres),
+        if (history.isNotEmpty) ...[
+          _section(
+            'Listening history',
+            subtitle: 'Music you played recently',
+          ),
+          for (final point in history.take(4)) _historyTile(point),
+        ],
+        LiquidGlassContainer(
+          radius: 32,
+          effects: _effects,
+          frosted: false,
+          padding: const EdgeInsets.all(32),
+          child: Row(
+            children: [
+              Expanded(
+                child: ListenableBuilder(
+                  listenable: playback,
+                  builder: (_, _) =>
+                      _welcome(greeting, resume, playback.hasTrack),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 25, vertical: 10),
+                child: RevolvixMark(size: 145),
+              ),
+            ],
+          ),
+        ),
+        if (recent.isNotEmpty) ...[
+          _section('Recently played', subtitle: 'Return to a recent track'),
+          _trackRows(recent),
+        ],
+        if (_tracks.isNotEmpty) ...[
+          _section('Recently added', subtitle: 'New in your library'),
+          _trackRows(_tracks.take(6).toList()),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => _navigate(_Page.library),
+              icon: const Icon(Icons.library_music_outlined, size: 18),
+              label: const Text('View library'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 
   Widget _historyTile(CloudResume point) => ListTile(
     leading: const Icon(Icons.history),
@@ -1904,6 +1985,7 @@ class _LibraryShellState extends State<LibraryShell> {
 
   Widget _localResumeCard(ResumePoint resume) => LiquidGlassContainer(
     effects: _effects,
+    frosted: false,
     radius: 22,
     padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
     child: Row(
@@ -2165,6 +2247,7 @@ class _LibraryShellState extends State<LibraryShell> {
           width: 145,
           child: LiquidGlassContainer(
             effects: _effects,
+            frosted: false,
             radius: 20,
             child: TextButton(
               onPressed: onTap,
@@ -2491,6 +2574,7 @@ class _LibraryShellState extends State<LibraryShell> {
       SearchScope.all,
       SearchScope.offline,
       SearchScope.jiosaavn,
+      SearchScope.playlists,
       SearchScope.youtube,
       if (_sync?.active == true) SearchScope.cloud,
       if (_onlineSearch.serverConnected) SearchScope.opensubsonic,
@@ -2714,7 +2798,9 @@ class _LibraryShellState extends State<LibraryShell> {
         ],
       );
     }
-    if (offline.isEmpty &&
+    final playlists = _onlineSearch.playlists;
+    if (playlists.isEmpty &&
+        offline.isEmpty &&
         cloud.isEmpty &&
         online.isEmpty &&
         !_onlineSearch.searching) {
@@ -2722,7 +2808,7 @@ class _LibraryShellState extends State<LibraryShell> {
         child: Padding(
           padding: EdgeInsets.fromLTRB(20, 20, 20, bottomPad),
           child: Text(
-            _onlineSearch.onlineError ?? 'No tracks match your search.',
+            _onlineSearch.onlineError ?? 'No results match your search.',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -2741,6 +2827,24 @@ class _LibraryShellState extends State<LibraryShell> {
         if (cloud.isNotEmpty) ...[
           _section('Synced cloud', subtitle: 'Matches from your account'),
           for (final item in cloud) _catalogRow(item),
+        ],
+        if (playlists.isNotEmpty) ...[
+          _section('Playlists', subtitle: 'JioSaavn'),
+          if (_searchScope == SearchScope.playlists)
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final item in playlists) _collectionCard(item, 146),
+              ],
+            )
+          else
+            SnapShelf(
+              key: ValueKey(query),
+              height: 212 + _shelfTextGrowth,
+              itemCount: playlists.length,
+              itemBuilder: (_, index) => _collectionCard(playlists[index], 150),
+            ),
         ],
         if (online.isNotEmpty) ...[
           _section(
@@ -3159,6 +3263,7 @@ class _LibraryShellState extends State<LibraryShell> {
 
       LiquidGlassContainer(
         effects: _effects,
+        frosted: false,
         radius: 24,
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Column(
@@ -3222,6 +3327,7 @@ class _LibraryShellState extends State<LibraryShell> {
       const SizedBox(height: 14),
       LiquidGlassContainer(
         effects: _effects,
+        frosted: false,
         radius: 24,
         padding: const EdgeInsets.all(6),
         child: Column(
@@ -3364,7 +3470,6 @@ class _LibraryShellState extends State<LibraryShell> {
         playback,
         ?_sync,
         _libraryVersion,
-        _onlineSearch,
       ]),
       builder: (context, _) {
         final active =
@@ -3427,7 +3532,7 @@ class _LibraryShellState extends State<LibraryShell> {
     }
     _searchDebounce?.cancel();
     _sync?.removeListener(_updateCloud);
-    (widget.search ?? _ownedSearch)?.removeListener(_updateCloud);
+    (widget.search ?? _ownedSearch)?.removeListener(_updateSearch);
     _ownedSearch?.dispose();
     _expandedDock.dispose();
     _libraryVersion.dispose();

@@ -54,11 +54,13 @@ class GlassBackdrop extends StatefulWidget {
     required this.radius,
     required this.strength,
     required this.blur,
+    this.dispersion,
     required this.child,
   });
   final double radius;
   final double strength;
   final double blur;
+  final double? dispersion;
   final Widget child;
 
   @override
@@ -68,6 +70,11 @@ class GlassBackdrop extends StatefulWidget {
 class _GlassBackdropState extends State<GlassBackdrop> {
   ui.FragmentShader? _shader;
   ui.FragmentProgram? _program;
+  ui.ImageFilter? _frost;
+  double? _lastSigma;
+  double? _lastRadius;
+  double? _lastDepth;
+  double? _lastDispersion;
 
   @override
   void dispose() {
@@ -88,33 +95,52 @@ class _GlassBackdropState extends State<GlassBackdrop> {
       _shader?.dispose();
       _program = program;
       _shader = program?.fragmentShader();
+      _lastRadius = null;
+      _lastDepth = null;
+      _lastDispersion = null;
     }
-    final sigma =
-        widget.blur *
-        (lens
-            ? (ultra ? .21 : .30)
-            : quality == GlassQuality.performance
-            ? .36
-            : .72);
-    final frost = ui.ImageFilter.blur(
-      sigmaX: sigma,
-      sigmaY: sigma,
-      tileMode: TileMode.clamp,
-    );
+    final sigma = widget.blur <= 0
+        ? 0.0
+        : widget.blur *
+              (lens
+                  ? (ultra ? .21 : .30)
+                  : quality == GlassQuality.performance
+                  ? .36
+                  : .72);
     Widget content = widget.child;
     if (_shader case final shader?) {
       final scale = MediaQuery.devicePixelRatioOf(context);
-      shader
-        ..setFloat(2, widget.radius * scale)
-        ..setFloat(3, (ultra ? 12 : 8) * scale * widget.strength)
-        ..setFloat(4, ultra ? .115 : 0);
+      final radius = widget.radius * scale;
+      final depth = (ultra ? 12 : 8) * scale * widget.strength;
+      final dispersion = widget.dispersion ?? (ultra ? .115 : 0);
+      if (radius != _lastRadius) {
+        shader.setFloat(2, radius);
+        _lastRadius = radius;
+      }
+      if (depth != _lastDepth) {
+        shader.setFloat(3, depth);
+        _lastDepth = depth;
+      }
+      if (dispersion != _lastDispersion) {
+        shader.setFloat(4, dispersion);
+        _lastDispersion = dispersion;
+      }
       // Separate passes keep the blur visible on Impeller's GLES backend.
       content = BackdropFilter(
         filter: ui.ImageFilter.shader(shader, filterQuality: FilterQuality.low),
         child: content,
       );
     }
-    return BackdropFilter(filter: frost, child: content);
+    if (sigma <= 0.01) return content;
+    if (_lastSigma != sigma || _frost == null) {
+      _lastSigma = sigma;
+      _frost = ui.ImageFilter.blur(
+        sigmaX: sigma,
+        sigmaY: sigma,
+        tileMode: TileMode.clamp,
+      );
+    }
+    return BackdropFilter(filter: _frost!, child: content);
   }
 }
 
@@ -170,4 +196,98 @@ class GlassRim extends CustomPainter {
       light != oldDelegate.light ||
       ultra != oldDelegate.ultra ||
       strength != oldDelegate.strength;
+}
+
+/// Soft frosted glass rim and specular dome highlight for the sliding NavBar capsule.
+class LensRim extends CustomPainter {
+  const LensRim({
+    required this.radius,
+    required this.light,
+    required this.lift,
+    this.ripple = 0,
+  });
+
+  final double radius;
+  final bool light;
+  final double lift;
+  final double ripple;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.shortestSide < 8) return;
+    final bounds = Offset.zero & size;
+    final shape = RRect.fromRectAndRadius(
+      bounds,
+      Radius.circular(radius),
+    ).scaleRadii();
+
+    // Subtle top dome highlight mimicking curved frosted glass.
+    final dome = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const [0, .42, .82, 1],
+        colors: [
+          Colors.white.withValues(
+            alpha: ((light ? .44 : .18) + .08 * lift).clamp(0.0, 1.0),
+          ),
+          Colors.white.withValues(alpha: light ? .12 : .03),
+          Colors.transparent,
+          Colors.white.withValues(alpha: (.05 + .05 * lift).clamp(0.0, 1.0)),
+        ],
+      ).createShader(bounds);
+    canvas.drawRRect(shape, dome);
+
+    // Expanding bouncy ripple bloom when a tab is tapped or settles.
+    if (ripple > 0.001 && ripple < 0.999) {
+      final fade = (1.0 - ripple) * (1.0 - ripple);
+      final bloom = Paint()
+        ..shader = RadialGradient(
+          radius: 0.28 + 0.92 * ripple,
+          colors: [
+            Colors.white.withValues(alpha: ((light ? .38 : .22) * fade).clamp(0.0, 1.0)),
+            Colors.white.withValues(alpha: ((light ? .16 : .10) * fade).clamp(0.0, 1.0)),
+            Colors.transparent,
+          ],
+          stops: const [0, .58, 1],
+        ).createShader(bounds);
+      canvas.drawRRect(shape, bloom);
+
+      final ring = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6 * (1.0 - 0.55 * ripple)
+        ..color = Colors.white.withValues(
+          alpha: ((light ? .55 : .34) * fade).clamp(0.0, 1.0),
+        );
+      canvas.drawRRect(shape.deflate(0.8 + 1.8 * (1.0 - ripple)), ring);
+    }
+
+    // Whisper-thin neutral specular hairline rim (no distracting rainbow wire).
+    final bevel = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.85
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const [0, .35, .7, 1],
+        colors: [
+          Colors.white.withValues(
+            alpha: ((light ? .72 : .34) + .12 * lift).clamp(0.0, 1.0),
+          ),
+          Colors.white.withValues(alpha: light ? .26 : .11),
+          Colors.white.withValues(alpha: light ? .16 : .07),
+          Colors.white.withValues(
+            alpha: ((light ? .50 : .22) + .10 * lift).clamp(0.0, 1.0),
+          ),
+        ],
+      ).createShader(bounds);
+    canvas.drawRRect(shape.deflate(.45), bevel);
+  }
+
+  @override
+  bool shouldRepaint(LensRim oldDelegate) =>
+      radius != oldDelegate.radius ||
+      light != oldDelegate.light ||
+      lift != oldDelegate.lift ||
+      ripple != oldDelegate.ripple;
 }

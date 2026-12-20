@@ -1,5 +1,9 @@
 # Project state
 
+20 December 2026. [Combined personal builds](phases/07-providers/05-PLAYLIST-SEARCH.md) include JioSaavn playlist search and Antigravity's frosted navigation and mini-player updates. The verified APK and Windows installer are in .final.
+
+20 December 2026. [JioSaavn playlist search](phases/07-providers/05-PLAYLIST-SEARCH.md) now shows playlists in mixed results and a dedicated filter. Live search and track retrieval, 53 Flutter tests, and Android and Windows builds passed.
+
 20 December 2026. [Playback controls](phases/02-native-foundation/02-CONTROLS-VERIFICATION.md) cover Windows Space and Ctrl+K plus Android headset handling. Both native tests and 49 Flutter tests passed. Physical earphone verification remains open.
 
 20 December 2026. [Interface motion](phases/04-ui-foundation/05-MOTION-VERIFICATION.md) adds bundled Lottie transport, activity and like animations, smoother navigation and interactive cover gestures. All 49 Flutter tests and both native transport rendering tests passed. Local personal builds are in .final.

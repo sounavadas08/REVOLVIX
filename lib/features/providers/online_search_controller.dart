@@ -21,6 +21,7 @@ enum SearchScope {
   opensubsonic('Server'),
   catalog('Online catalog'),
   jiosaavn('JioSaavn'),
+  playlists('Playlists'),
   youtube('YouTube');
 
   const SearchScope(this.label);
@@ -75,6 +76,8 @@ class OnlineSearchController extends ChangeNotifier {
   String? _attribution;
   String? _correctedQuery;
   List<CatalogItem> _onlineItems = const [];
+  List<SaavnCollection> _playlists = const [];
+  List<SaavnCollection> get playlists => _playlists;
   final Set<String> _downloading = {};
 
   OpenSubsonicProvider? get openSubsonic => _openSubsonic;
@@ -196,6 +199,7 @@ class OnlineSearchController extends ChangeNotifier {
   void clearOnline() {
     _generation++;
     _lastOnlineQuery = '';
+    _playlists = const [];
     _onlineItems = const [];
     _onlineError = null;
     _attribution = null;
@@ -219,6 +223,7 @@ class OnlineSearchController extends ChangeNotifier {
     }
     final generation = ++_generation;
     _lastOnlineQuery = trimmed;
+    _playlists = const [];
     _onlineItems = const [];
     _attribution = null;
     _searching = true;
@@ -239,7 +244,8 @@ class OnlineSearchController extends ChangeNotifier {
         _internetArchive,
       ],
     ];
-    if (providers.isEmpty) {
+    final playlistsOnly = scope == SearchScope.playlists;
+    if (providers.isEmpty && !playlistsOnly) {
       _searching = false;
       _onlineItems = const [];
       _onlineError = scope == SearchScope.opensubsonic
@@ -292,7 +298,21 @@ class OnlineSearchController extends ChangeNotifier {
       );
     }
 
-    await runBatch(trimmed);
+    Future<void> loadPlaylists() async {
+      try {
+        final results = await _jiosaavn.searchPlaylists(trimmed);
+        if (_disposed || generation != _generation) return;
+        _playlists = results;
+        notifyListeners();
+      } on Exception {
+        errors.add('JioSaavn playlist search unavailable. Try again.');
+      }
+    }
+
+    await Future.wait([
+      if (playlistsOnly || providers.contains(_jiosaavn)) loadPlaylists(),
+      if (!playlistsOnly) runBatch(trimmed),
+    ]);
     if (_disposed || generation != _generation) return;
 
     final topScore = _topTextScore(trimmed, merged);
@@ -322,7 +342,9 @@ class OnlineSearchController extends ChangeNotifier {
 
     final ranked = rankResults();
     _onlineItems = ranked;
-    _onlineError = ranked.isEmpty && errors.isNotEmpty ? errors.first : null;
+    _onlineError = ranked.isEmpty && _playlists.isEmpty && errors.isNotEmpty
+        ? errors.first
+        : null;
     _attribution = attributions.isEmpty ? null : attributions.join(' · ');
     _searching = false;
     notifyListeners();

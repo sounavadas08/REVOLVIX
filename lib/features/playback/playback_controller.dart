@@ -126,29 +126,61 @@ class PlaybackController extends ChangeNotifier {
   PlaybackController(this.library, {AudioPlayer? player})
     // Send headers through the native player, avoiding a cleartext loopback proxy on Android.
     : player = player ?? AudioPlayer(useProxyForRequestHeaders: false) {
+    _lastPlaying = this.player.playing;
+    _lastProcessingState = this.player.processingState;
+    _lastIndex = this.player.currentIndex;
+    _lastDuration = this.player.duration;
+    _lastShuffle = this.player.shuffleModeEnabled;
+    _lastLoop = this.player.loopMode;
     _subscriptions = [
       this.player.playerStateStream.listen((state) {
         if (state.playing && !_busy) _restoring = false;
+        final changed =
+            state.playing != _lastPlaying ||
+            state.processingState != _lastProcessingState;
+        _lastPlaying = state.playing;
+        _lastProcessingState = state.processingState;
         if (state.processingState == ProcessingState.completed ||
             !state.playing) {
           if (!_busy) _writePosition();
         }
-        notifyListeners();
+        if (changed) notifyListeners();
       }),
       this.player.currentIndexStream.listen((i) {
+        final changed = i != _lastIndex;
+        _lastIndex = i;
         if (i != null) _pending = null;
         if (!_busy) _writePosition();
+        if (changed) notifyListeners();
+      }),
+      this.player.durationStream.listen((d) {
+        if (d == _lastDuration) return;
+        _lastDuration = d;
         notifyListeners();
       }),
-      this.player.durationStream.listen((_) => notifyListeners()),
-      this.player.shuffleModeEnabledStream.listen((_) => notifyListeners()),
-      this.player.loopModeStream.listen((_) => notifyListeners()),
+      this.player.shuffleModeEnabledStream.listen((s) {
+        if (s == _lastShuffle) return;
+        _lastShuffle = s;
+        notifyListeners();
+      }),
+      this.player.loopModeStream.listen((m) {
+        if (m == _lastLoop) return;
+        _lastLoop = m;
+        notifyListeners();
+      }),
       this.player.errorStream.listen((_) => _fail()),
     ];
     _checkpoint = Timer.periodic(const Duration(seconds: 5), (_) {
       if (playing) _writePosition();
     });
   }
+
+  late bool _lastPlaying;
+  late ProcessingState _lastProcessingState;
+  int? _lastIndex;
+  Duration? _lastDuration;
+  late bool _lastShuffle;
+  late LoopMode _lastLoop;
 
   final LocalLibrary library;
   final AudioPlayer player;

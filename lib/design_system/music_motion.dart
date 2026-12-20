@@ -197,6 +197,31 @@ Widget pageTransition(Widget child, Animation<double> animation) {
   );
 }
 
+/// Directional horizontal slide mirroring the Liquid Glass pill lens motion.
+Widget horizontalPageTransition(
+  Widget child,
+  Animation<double> animation,
+  int direction,
+) {
+  final dir = direction == 0 ? 1 : direction.sign;
+  return AnimatedBuilder(
+    animation: animation,
+    child: child,
+    builder: (_, page) {
+      final entering = animation.status != AnimationStatus.reverse;
+      final t = animation.value;
+      final dx = entering ? dir * 0.24 * (1 - t) : -dir * 0.18 * (1 - t);
+      return IgnorePointer(
+        ignoring: !entering,
+        child: FractionalTranslation(
+          translation: Offset(dx, 0),
+          child: Opacity(opacity: t.clamp(0.0, 1.0), child: page),
+        ),
+      );
+    },
+  );
+}
+
 class ArtworkTransition extends StatelessWidget {
   const ArtworkTransition({
     super.key,

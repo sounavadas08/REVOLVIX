@@ -89,8 +89,31 @@ class JioSaavnMetadataProvider
     };
   }
 
+  static final _collectionId = RegExp(r'^\d{1,20}$');
+
+  Future<List<SaavnCollection>> searchPlaylists(String query) async {
+    final data = await _request({
+      '__call': 'search.getPlaylistResults',
+      'q': query,
+      'p': '1',
+      'n': '12',
+    });
+    final rows = data is Map ? data['results'] : null;
+    if (rows is! List) throw const FormatException('Missing playlist results');
+    final seen = <String>{};
+    final playlists = <SaavnCollection>[];
+    for (final row in rows.whereType<Map>()) {
+      if (row['type'] != 'playlist') continue;
+      final item = _collection(row);
+      if (item != null && _collectionId.hasMatch(item.id) && seen.add(item.id)) {
+        playlists.add(item);
+      }
+    }
+    return playlists;
+  }
+
   Future<List<CatalogItem>> collectionTracks(SaavnCollection collection) async {
-    if (!RegExp(r'^\d{1,20}$').hasMatch(collection.id)) return const [];
+    if (!_collectionId.hasMatch(collection.id)) return const [];
     final parameters = switch (collection.kind) {
       'playlist' => {'__call': 'playlist.getDetails', 'listid': collection.id},
       'album' => {

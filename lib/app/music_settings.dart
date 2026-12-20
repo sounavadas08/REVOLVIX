@@ -164,7 +164,15 @@ class ProfileCard extends StatelessWidget {
       margin: const EdgeInsets.only(top: 4),
       elevation: 0,
       color: Theme.of(context).colorScheme.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0x14ffffff)
+              : const Color(0x14000000),
+          width: .8,
+        ),
+      ),
       clipBehavior: Clip.antiAlias,
       child: ListTile(
         minVerticalPadding: 12,

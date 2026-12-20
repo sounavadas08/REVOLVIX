@@ -1,5 +1,10 @@
+import 'dart:math' as math;
+
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'glass_optics.dart';
 import 'liquid_glass.dart';
 import 'music_theme.dart';
 import 'music_motion.dart';
@@ -319,7 +324,7 @@ class _ShelfPagesState extends State<_ShelfPages> {
 
 typedef NavDestination = ({String label, IconData icon, IconData activeIcon});
 
-class NavBar extends StatelessWidget {
+class NavBar extends StatefulWidget {
   const NavBar({
     super.key,
     required this.destinations,
@@ -336,85 +341,419 @@ class NavBar extends StatelessWidget {
   final bool reduced;
 
   @override
-  Widget build(BuildContext context) => LiquidGlassContainer(
-    radius: MusicTheme.panel,
-    effects: effects,
-    blurSigma: MusicTheme.blur,
-    strength: 1,
-    padding: const EdgeInsets.all(4),
-    child: SizedBox(
-      height: 48,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth / destinations.length;
-          final scheme = Theme.of(context).colorScheme;
-          return Stack(
-            children: [
-              AnimatedPositionedDirectional(
-                start: selected * width + 2,
-                top: 2,
-                bottom: 2,
-                width: width - 4,
-                duration: reduced ? Duration.zero : MusicTheme.motion,
-                curve: Curves.easeInOutCubicEmphasized,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(24),
-                    color: scheme.onSurface.withValues(alpha: .15),
-                    border: Border.all(
-                      color: scheme.onSurface.withValues(alpha: .17),
+  State<NavBar> createState() => _NavBarState();
+}
+
+class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
+  late final AnimationController _pos = AnimationController.unbounded(
+    vsync: this,
+    value: widget.selected.clamp(0, widget.destinations.length - 1).toDouble(),
+  );
+  late final AnimationController _lift = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 200),
+    value: 0,
+  );
+  late final AnimationController _ripple = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 480),
+    value: 1,
+  );
+  late final AnimationController _bounce = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+    value: 1,
+  );
+  bool _dragging = false;
+  int _lastTickIndex = -1;
+  double _lastDragVelocity = 0;
+  double _pendingVelocity = 0;
+
+  // Underdamped spring delivers a liquid overshoot and gentle settle bounce.
+  static const _spring = SpringDescription(
+    mass: 1.0,
+    stiffness: 300.0,
+    damping: 17.5,
+  );
+
+  bool get _reduced =>
+      widget.reduced || MediaQuery.disableAnimationsOf(context);
+
+  @override
+  void didUpdateWidget(covariant NavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_dragging && oldWidget.selected != widget.selected) {
+      final target = widget.selected
+          .clamp(0, widget.destinations.length - 1)
+          .toDouble();
+      if (_reduced) {
+        _pos.value = target;
+        _lift.value = 0;
+        _ripple.value = 1;
+        _bounce.value = 1;
+      } else {
+        _pulseAndSnap(target, initialVelocity: _pendingVelocity);
+        _pendingVelocity = 0;
+      }
+    }
+  }
+
+  void _triggerRipple() {
+    if (_reduced) return;
+    _ripple.forward(from: 0);
+    _bounce.forward(from: 0);
+  }
+
+  void _pulseAndSnap(double target, {required double initialVelocity}) {
+    final simulation = SpringSimulation(
+      _spring,
+      _pos.value,
+      target,
+      initialVelocity,
+    );
+    _lift.forward();
+    _triggerRipple();
+    _pos.animateWith(simulation).whenComplete(() {
+      if (mounted && !_dragging) _lift.reverse();
+    });
+  }
+
+  void _handleDragStart(DragStartDetails details, double trackWidth) {
+    if (_reduced || trackWidth <= 0) return;
+    _dragging = true;
+    _lastDragVelocity = 0;
+    _lastTickIndex = _pos.value.round().clamp(
+      0,
+      widget.destinations.length - 1,
+    );
+    _pos.stop();
+    _lift.forward();
+    _updateDragPosition(details.localPosition.dx, trackWidth);
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details, double trackWidth) {
+    if (!_dragging || trackWidth <= 0) return;
+    final slot = trackWidth / widget.destinations.length;
+    _lastDragVelocity = (details.primaryDelta ?? 0) / slot;
+    _updateDragPosition(details.localPosition.dx, trackWidth);
+  }
+
+  void _updateDragPosition(double dx, double trackWidth) {
+    final count = widget.destinations.length;
+    final slot = trackWidth / count;
+    final next = ((dx - slot * 0.5) / slot).clamp(0.0, (count - 1).toDouble());
+    _pos.value = next;
+    final hovered = next.round().clamp(0, count - 1);
+    if (hovered != _lastTickIndex) {
+      _lastTickIndex = hovered;
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  void _handleDragEnd(DragEndDetails details, double trackWidth) {
+    if (!_dragging) return;
+    _dragging = false;
+    final count = widget.destinations.length;
+    final slot = trackWidth > 0 ? trackWidth / count : 1.0;
+    final velocity = (details.primaryVelocity ?? 0) / slot;
+    final targetIndex = (_pos.value + (velocity * 0.06).clamp(-0.6, 0.6))
+        .round()
+        .clamp(0, count - 1);
+    _lastDragVelocity = 0;
+    if (_reduced) {
+      _pos.value = targetIndex.toDouble();
+      _lift.value = 0;
+    } else if (targetIndex == widget.selected) {
+      _pulseAndSnap(
+        targetIndex.toDouble(),
+        initialVelocity: velocity.clamp(-14.0, 14.0),
+      );
+    } else {
+      _pendingVelocity = velocity.clamp(-14.0, 14.0);
+    }
+    if (targetIndex != widget.selected) {
+      widget.onSelected(targetIndex);
+    }
+  }
+
+  void _handleDragCancel() {
+    if (!_dragging) return;
+    _dragging = false;
+    _lastDragVelocity = 0;
+    _pulseAndSnap(
+      widget.selected.clamp(0, widget.destinations.length - 1).toDouble(),
+      initialVelocity: 0,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = GlassScope.of(context);
+    final glassEnabled =
+        widget.effects &&
+        (scope?.enabled ?? true) &&
+        !MediaQuery.highContrastOf(context);
+    final quality = scope?.quality ?? GlassQuality.balanced;
+    final light = Theme.of(context).brightness == Brightness.light;
+    final scheme = Theme.of(context).colorScheme;
+    final count = widget.destinations.length;
+    const barHeight = 56.0;
+    const pad = 4.0;
+    final radius = barHeight / 2;
+    // Neutral low-alpha translucent glass lets live blurred artwork colors shine
+    // straight through the entire pill without opaque mud or shader edge bleed.
+    final housingColors = light
+        ? const [Color(0x52ffffff), Color(0x38f2f3f7), Color(0x46e6e8ef)]
+        : const [Color(0x28ffffff), Color(0x1614151a), Color(0x220c0d11)];
+
+    return AnimatedBuilder(
+      animation: _bounce,
+      builder: (context, child) {
+        final b = _reduced ? 1.0 : _bounce.value;
+        // Tactile droplet micro-bounce on the floating bar itself.
+        final pillScale = b >= 1.0
+            ? 1.0
+            : 1.0 + math.sin(b * math.pi * 2.0) * (1.0 - b) * 0.026;
+        return Transform.scale(scale: pillScale, child: child);
+      },
+      child: SizedBox(
+        height: barHeight,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final innerWidth = (constraints.maxWidth - pad * 2).clamp(
+              1.0,
+              10000.0,
+            );
+            final slotWidth = innerWidth / count;
+
+            return GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragStart: (d) => _handleDragStart(d, innerWidth),
+              onHorizontalDragUpdate: (d) => _handleDragUpdate(d, innerWidth),
+              onHorizontalDragEnd: (d) => _handleDragEnd(d, innerWidth),
+              onHorizontalDragCancel: _handleDragCancel,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  // Clear live frosted-glass pill housing (single artifact-free blur pass).
+                  Positioned.fill(
+                    child: LiquidGlassContainer(
+                      radius: radius,
+                      effects: widget.effects,
+                      blurSigma: 14,
+                      strength: 0,
+                      opticalRim: true,
+                      borderColor: light
+                          ? const Color(0x66ffffff)
+                          : const Color(0x28ffffff),
+                      surfaceColors: glassEnabled ? housingColors : null,
+                      child: const SizedBox.expand(),
                     ),
                   ),
-                ),
-              ),
-              Row(
-                children: [
-                  for (var index = 0; index < destinations.length; index++)
-                    Expanded(
-                      child: Semantics(
-                        label: destinations[index].label,
-                        selected: selected == index,
-                        button: true,
-                        child: Tooltip(
-                          message: destinations[index].label,
-                          excludeFromSemantics: true,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(24),
-                            onTap: () => onSelected(index),
-                            child: Center(
-                              child: DestinationMotion(
-                                selected: selected == index,
-                                child: Icon(
-                                  selected == index
-                                      ? destinations[index].activeIcon
-                                      : destinations[index].icon,
-                                  color: selected == index
-                                      ? scheme.primary
-                                      : scheme.onSurface.withValues(alpha: .88),
-                                  size: 22,
-                                  shadows: [
-                                    Shadow(
-                                      color: scheme.surface.withValues(
-                                        alpha: .8,
-                                      ),
-                                      blurRadius: 5,
-                                    ),
-                                  ],
-                                ),
+                  // Elastic bouncy frosted bubble + expanding ripple pulse (no shader Y-flip/bleed).
+                  AnimatedBuilder(
+                    animation: Listenable.merge([_pos, _lift, _ripple]),
+                    builder: (context, _) {
+                      final lift = _reduced ? 0.0 : _lift.value;
+                      final ripple = _reduced ? 1.0 : _ripple.value;
+                      final pos = _pos.value.clamp(0.0, (count - 1).toDouble());
+                      final velocity = _reduced
+                          ? 0.0
+                          : (_dragging
+                                ? (_lastDragVelocity.abs() * 34).clamp(
+                                    0.0,
+                                    24.0,
+                                  )
+                                : (_pos.velocity.abs() * 3.6).clamp(0.0, 26.0));
+                      // Subtle jelly squash/stretch: stretches horizontally while gliding, puffs on settle.
+                      final rippleSwell = ripple >= 1.0
+                          ? 0.0
+                          : math.sin(ripple * math.pi) * (1.0 - ripple) * 5.0;
+                      final lensWidth =
+                          (slotWidth + velocity + rippleSwell * 1.4).clamp(
+                            slotWidth,
+                            innerWidth + 4,
+                          );
+                      final centerX = pad + (pos + 0.5) * slotWidth;
+                      final maxLeft =
+                          constraints.maxWidth - pad / 2 - lensWidth;
+                      final left = (centerX - lensWidth / 2).clamp(
+                        pad / 2,
+                        maxLeft < pad / 2 ? pad / 2 : maxLeft,
+                      );
+                      final squash = (velocity * 0.06).clamp(0.0, 1.8);
+                      final verticalPop = (1.5 * lift + rippleSwell * 0.45) -
+                          squash;
+                      final lensTop = pad - verticalPop;
+                      final lensBottom = pad - verticalPop;
+                      final lensHeight =
+                          (barHeight - lensTop - lensBottom).clamp(24.0, 68.0);
+                      final lensRadius = lensHeight / 2;
+                      final corners = BorderRadius.circular(lensRadius);
+
+                      return PositionedDirectional(
+                        start: left,
+                        top: lensTop,
+                        bottom: lensBottom,
+                        width: lensWidth,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: corners,
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: glassEnabled
+                                    ? (light
+                                          ? [
+                                              Colors.white.withValues(
+                                                alpha: .68 + .14 * lift,
+                                              ),
+                                              Colors.white.withValues(
+                                                alpha: .38 + .08 * lift,
+                                              ),
+                                            ]
+                                          : [
+                                              Colors.white.withValues(
+                                                alpha: .20 + .08 * lift,
+                                              ),
+                                              Colors.white.withValues(
+                                                alpha: .12 + .05 * lift,
+                                              ),
+                                            ])
+                                    : [
+                                        scheme.onSurface.withValues(alpha: .16),
+                                        scheme.onSurface.withValues(alpha: .12),
+                                      ],
                               ),
+                              border: glassEnabled
+                                  ? null
+                                  : Border.all(
+                                      color: scheme.onSurface.withValues(
+                                        alpha: .20,
+                                      ),
+                                    ),
                             ),
+                            child:
+                                glassEnabled &&
+                                    quality != GlassQuality.performance
+                                ? CustomPaint(
+                                    painter: LensRim(
+                                      radius: lensRadius,
+                                      light: light,
+                                      lift: lift,
+                                      ripple: ripple,
+                                    ),
+                                  )
+                                : null,
                           ),
                         ),
+                      );
+                    },
+                  ),
+                  // Clean centered icons only (matching the sleek floating dock).
+                  Positioned.fill(
+                    child: Padding(
+                      padding: const EdgeInsets.all(pad),
+                      child: AnimatedBuilder(
+                        animation: Listenable.merge([_pos, _lift, _ripple]),
+                        builder: (context, _) {
+                          final pos = _pos.value;
+                          final ripple = _reduced ? 1.0 : _ripple.value;
+                          final bouncePulse = ripple >= 1.0
+                              ? 0.0
+                              : math.sin(ripple * math.pi) *
+                                    (1.0 - ripple) *
+                                    0.18;
+                          return Row(
+                            children: [
+                              for (var index = 0; index < count; index++)
+                                Expanded(
+                                  child: Semantics(
+                                    label: widget.destinations[index].label,
+                                    selected: widget.selected == index,
+                                    button: true,
+                                    child: Tooltip(
+                                      message: widget.destinations[index].label,
+                                      excludeFromSemantics: true,
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(24),
+                                        splashColor: Colors.transparent,
+                                        highlightColor: Colors.transparent,
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          if (index == widget.selected) {
+                                            _triggerRipple();
+                                          }
+                                          widget.onSelected(index);
+                                        },
+                                        child: Builder(
+                                          builder: (_) {
+                                            final closeness =
+                                                (1.0 - (pos - index).abs())
+                                                    .clamp(0.0, 1.0);
+                                            final active =
+                                                widget.selected == index;
+                                            final color = Color.lerp(
+                                              scheme.onSurface.withValues(
+                                                alpha: .58,
+                                              ),
+                                              scheme.onSurface,
+                                              _dragging
+                                                  ? closeness
+                                                  : (active ? 1.0 : 0.0),
+                                            )!;
+                                            final scale =
+                                                1.0 +
+                                                (active ? bouncePulse : 0.0) +
+                                                (_dragging
+                                                    ? 0.08 * closeness
+                                                    : 0.0);
+                                            return Center(
+                                              child: Transform.scale(
+                                                scale: scale,
+                                                child: Icon(
+                                                  active
+                                                      ? widget
+                                                            .destinations[index]
+                                                            .activeIcon
+                                                      : widget
+                                                            .destinations[index]
+                                                            .icon,
+                                                  color: color,
+                                                  size: 22,
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
                       ),
                     ),
+                  ),
                 ],
               ),
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
-    ),
-  );
+    );
+  }
+
+  @override
+  void dispose() {
+    _pos.dispose();
+    _lift.dispose();
+    _ripple.dispose();
+    _bounce.dispose();
+    super.dispose();
+  }
 }
 
 class MusicDetailPage extends StatelessWidget {

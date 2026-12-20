@@ -84,21 +84,27 @@ class MiniPlayer extends StatelessWidget {
                   ),
                 ),
                 Positioned.fill(
-                  child: ExcludeSemantics(
-                    child: StreamBuilder<Duration>(
-                      stream: playback.player.positionStream,
-                      initialData: playback.player.position,
-                      builder: (context, snapshot) => CircularProgressIndicator(
-                        value: total > 0
-                            ? ((snapshot.data ?? Duration.zero).inMilliseconds /
-                                      total)
-                                  .clamp(0.0, 1.0)
-                            : 0,
-                        strokeWidth: 1.5,
-                        strokeCap: StrokeCap.round,
-                        color: Theme.of(context).colorScheme.onSurface,
-                        backgroundColor: Theme.of(context).colorScheme.onSurface
-                            .withValues(alpha: .25),
+                  child: RepaintBoundary(
+                    child: ExcludeSemantics(
+                      child: StreamBuilder<Duration>(
+                        stream: playback.player.positionStream,
+                        initialData: playback.player.position,
+                        builder: (context, snapshot) =>
+                            CircularProgressIndicator(
+                              value: total > 0
+                                  ? ((snapshot.data ?? Duration.zero)
+                                                .inMilliseconds /
+                                            total)
+                                        .clamp(0.0, 1.0)
+                                  : 0,
+                              strokeWidth: 1.5,
+                              strokeCap: StrokeCap.round,
+                              color: Theme.of(context).colorScheme.onSurface,
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onSurface
+                                  .withValues(alpha: .25),
+                            ),
                       ),
                     ),
                   ),
@@ -118,7 +124,9 @@ class MiniPlayer extends StatelessWidget {
       ),
     );
     return LiquidGlassContainer(
-      strength: .85,
+      strength: 0,
+      opticalRim: true,
+      blurSigma: 14,
       artworkPath: playback.activeCoverPath,
       artworkUrl: playback.activeCoverUrl,
       radius: MusicTheme.panel,
@@ -243,12 +251,13 @@ class MiniPlayer extends StatelessWidget {
     );
 
     final shell = LiquidGlassContainer(
-      strength: .85,
+      strength: 0,
+      opticalRim: true,
       artworkPath: playback.activeCoverPath,
       artworkUrl: playback.activeCoverUrl,
       effects: effects,
       radius: 28,
-      blurSigma: 20,
+      blurSigma: 14,
       padding: compact
           ? const EdgeInsets.fromLTRB(6, 5, 4, 5)
           : const EdgeInsets.fromLTRB(10, 8, 12, 8),
@@ -747,13 +756,15 @@ class _PlayerViewState extends State<PlayerScreen> {
                             ),
                           ),
                         const SizedBox(height: 18),
-                        _SeekBar(
-                          playback: playback,
-                          formatLabel:
-                              _upgradedTrack != null &&
-                                  _upgradedTrack == playback.activeId
-                              ? 'High Quality · Preview'
-                              : playback.activeFormatLabel,
+                        RepaintBoundary(
+                          child: _SeekBar(
+                            playback: playback,
+                            formatLabel:
+                                _upgradedTrack != null &&
+                                    _upgradedTrack == playback.activeId
+                                ? 'High Quality · Preview'
+                                : playback.activeFormatLabel,
+                          ),
                         ),
                         const SizedBox(height: 16),
                         Row(

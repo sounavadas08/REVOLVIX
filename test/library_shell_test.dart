@@ -13,6 +13,8 @@ import 'package:revolvix/design_system/music_motion.dart';
 import 'package:revolvix/features/library/local_library.dart';
 import 'package:revolvix/features/playback/playback_controller.dart';
 import 'package:revolvix/features/playback/player_view.dart';
+import 'package:revolvix/features/providers/jiosaavn_metadata_provider.dart';
+import 'package:revolvix/features/providers/online_search_controller.dart';
 import 'package:revolvix/features/providers/provider_contracts.dart';
 
 import 'local_library_test.dart' show testWave;
@@ -202,7 +204,70 @@ class _FakeAudioPlayer implements AudioPlayer {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _PlaylistProvider extends JioSaavnMetadataProvider {
+  @override
+  Future<Map<String, List<SaavnCollection>>> browseHome() async => {};
+
+  @override
+  Future<List<SaavnCollection>> searchPlaylists(String query) async => [
+    SaavnCollection(
+      id: '42',
+      kind: 'playlist',
+      title: '$query Mix',
+      page: Uri.parse('https://www.jiosaavn.com/featured/rain/abc'),
+    ),
+  ];
+
+  @override
+  Future<List<CatalogItem>> collectionTracks(SaavnCollection collection) async =>
+      [
+        CatalogItem(
+          source: ProviderSource.jiosaavn,
+          externalId: 'song',
+          title: 'Song from ${collection.id}',
+          artist: 'Guest',
+        ),
+      ];
+}
+
 void main() {
+  testWidgets('Playlist search opens JioSaavn tracks without song matches', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 905);
+    addTearDown(tester.view.reset);
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('revolvix-search-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final library = (await tester.runAsync(() => LocalLibrary.open(root)))!;
+    addTearDown(library.close);
+    final playback = PlaybackController(library, player: _FakeAudioPlayer());
+    addTearDown(playback.dispose);
+    final search = OnlineSearchController(jiosaavn: _PlaylistProvider());
+    addTearDown(search.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryShell(library: library, playback: playback, search: search),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Playlists'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Playlists'));
+    await tester.enterText(find.byType(TextField), 'Rain');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rain Mix'));
+    await tester.pumpAndSettle();
+    expect(find.text('Song from 42'), findsOneWidget);
+  });
+
   group('playlist playback', () {
     late Directory root;
     late LocalLibrary library;

@@ -9,6 +9,14 @@ import type {
 export function getDefaultCloudConfig(): CloudConfig | null {
   const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
   const envKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+  // Browser-safe project defaults for the first-party Vercel build. A
+  // self-hosted build can override the pair together using Vite variables.
+  if (!envUrl && !envKey) {
+    return validateCloudConfig({
+      origin: 'https://chknhzxjtacizueglmvk.supabase.co',
+      publishableKey: 'sb_publishable_VeHdKtAlhAzHiX-113oESg_i6eu2vaX',
+    });
+  }
   if (envUrl && envKey) {
     try {
       return validateCloudConfig({ origin: envUrl, publishableKey: envKey });
@@ -211,7 +219,7 @@ export async function cloudRefreshSession(
 }
 
 export async function cloudSignOut(cfg: CloudConfig, token: string): Promise<void> {
-  await fetch(`${cfg.origin}/auth/v1/logout`, {
+  await fetch(`${cfg.origin}/auth/v1/logout?scope=local`, {
     method: 'POST',
     headers: authHeaders(cfg, token),
   }).catch(() => {});

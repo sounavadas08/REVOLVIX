@@ -39,7 +39,9 @@ class LyricsView extends StatelessWidget {
           builder: (_, _) => AmbientArtworkBackground(
             artworkPath: playback.activeCoverPath,
             artworkUrl: playback.activeCoverUrl,
-            effects: effects && library.setting('live-background') != 'off',
+            effects:
+                (Platform.isWindows || effects) &&
+                library.setting('live-background') != 'off',
             reduceMotion: reduced,
             immersive: true,
           ),
@@ -372,8 +374,8 @@ class _LyricsPanelState extends State<LyricsPanel> {
             : const LyricLineTransition.effects([LyricLineEffect.scale(.76)]),
         edgeFade: const LyricEdgeFade.fraction(top: .22, bottom: .22),
         distanceBlur:
-            widget.fullscreen &&
-                widget.effects &&
+            (Platform.isWindows || (widget.fullscreen && widget.effects)) &&
+                !MediaQuery.highContrastOf(context) &&
                 widget.library.setting('blur-lyrics') != 'off'
             ? const LyricDistanceBlur(
                 maxSigma: 3.0,

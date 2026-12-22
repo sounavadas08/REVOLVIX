@@ -45,8 +45,8 @@ export function AudioPipelineModal({
               <h2 className="text-lg font-bold leading-tight">Audio Pipeline &amp; Equalizer</h2>
               <p className="text-xs" style={{ color: 'var(--rx-muted)' }}>
                 {dspActiveForCurrent
-                  ? 'Live Web Audio DSP active for current local/bundled track'
-                  : 'DSP applies to local & bundled tracks (external streams bypass to avoid CORS silence)'}
+                  ? 'Live Web Audio DSP is active for this local track'
+                  : 'DSP applies to local tracks. External streams use direct playback.'}
               </p>
             </div>
           </div>
@@ -212,7 +212,7 @@ export function AudioPipelineModal({
               {
                 key: 'skipSilence',
                 title: 'Skip Silence',
-                subtitle: 'Advances smoothly past quiet gaps longer than 1.2s (local/bundled).',
+                subtitle: 'Skips quiet gaps longer than 1.2 seconds in local tracks.',
               },
               {
                 key: 'songRadioAutoplay',

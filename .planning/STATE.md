@@ -1,5 +1,11 @@
 # Project state
 
+23 December 2026. [Web history and playlists](phases/07-providers/10-WEB-HISTORY-AND-PLAYLISTS.md) covers listening and search history, 15 JioSaavn categories, playlist and album playback, queue controls, lyric blur and live backgrounds. All 18 tests, the production build and desktop and mobile Chrome checks passed.
+
+23 December 2026. [Windows lyrics and backgrounds](phases/04-ui-foundation/08-WINDOWS-LYRICS.md) covers synced lyric blur and moving artwork in the drawer and player. All 66 Flutter tests passed. Rebuilt and verified the personal Windows installer. Android is unchanged.
+
+23 December 2026. [Web Home verification](phases/07-providers/09-WEB-HOME.md) covers removal of the demo library and live JioSaavn recommendations, collections and Song Radio. All 13 web tests and the web build passed.
+
 23 December 2026. [Web search verification](phases/07-providers/08-WEB-SEARCH.md) covers predictions, request reuse and removal of iTunes previews from Search. All nine web tests and the production web build passed.
 
 23 December 2026. [Web playback verification](phases/07-providers/07-WEB-PLAYBACK.md) covers JioSaavn metadata, full-track streaming and seeking, the YouTube picker and local SoundCloud fallback. The web build and five provider tests passed. Third-party embedding and original downloads depend on the provider.

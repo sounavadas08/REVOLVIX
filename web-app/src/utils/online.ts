@@ -44,7 +44,7 @@ function mapAudiusTrack(item: AudiusRawTrack): Track | null {
   const cover =
     item.artwork?.['480x480'] ||
     item.artwork?.['150x150'] ||
-    '/media/north-relay.jpg';
+    '/revolvix-planet.png';
 
   return {
     id: `audius:${id}`,
@@ -71,20 +71,6 @@ export async function searchAudiusTracks(
   try {
     const res = await fetch(
       `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=${AUDIUS_APP}&limit=${limit}`,
-      { signal }
-    );
-    if (!res.ok) return [];
-    const json = (await res.json()) as { data?: AudiusRawTrack[] };
-    return (json.data ?? []).map(mapAudiusTrack).filter((t): t is Track => Boolean(t));
-  } catch {
-    return [];
-  }
-}
-
-export async function fetchAudiusTrending(limit = 12, signal?: AbortSignal): Promise<Track[]> {
-  try {
-    const res = await fetch(
-      `https://api.audius.co/v1/tracks/trending?app_name=${AUDIUS_APP}&limit=${limit}`,
       { signal }
     );
     if (!res.ok) return [];
@@ -142,7 +128,7 @@ export async function searchItunesPreviews(
         artist: item.artistName,
         album: item.collectionName || 'Single',
         genre: item.primaryGenreName || 'Pop',
-        cover: (item.artworkUrl100 || '/media/coastline-echo.jpg').replace('100x100', '400x400'),
+        cover: (item.artworkUrl100 || '/revolvix-planet.png').replace('100x100', '400x400'),
         duration: 30,
         audioUrl: item.previewUrl,
         source: 'online',
@@ -323,7 +309,7 @@ export async function searchMusicBrainz(
         genre: 'Catalog',
         cover: release?.id
           ? `https://coverartarchive.org/release/${release.id}/front-250`
-          : '/media/coastline-echo.jpg',
+          : '/revolvix-planet.png',
         duration: typeof raw.length === 'number' && raw.length > 0 ? raw.length / 1000 : 0,
         audioUrl: '',
         source: 'musicbrainz',
@@ -338,19 +324,24 @@ export async function searchMusicBrainz(
   }
 }
 
+export function decodeCatalogText(value: string) {
+  if (!value.includes('&')) return value;
+  const entities = document.createElement('textarea');
+  entities.innerHTML = value.replaceAll('&amp;amp;', '&amp;').replaceAll('<', '&lt;');
+  return entities.value;
+}
+
+export function decodeTrack(row: Track): Track {
+  return { ...row, title: decodeCatalogText(row.title), artist: decodeCatalogText(row.artist),
+    album: decodeCatalogText(row.album) };
+}
+
 export async function searchJioSaavn(query: string, signal?: AbortSignal): Promise<Track[]> {
   if (!query.trim()) return [];
   const response = await fetch('/api/music/search?q=' + encodeURIComponent(query.trim()), { signal });
   if (!response.ok) throw new Error('JioSaavn unavailable');
   const rows: Track[] = await response.json();
-  const entities = document.createElement('textarea');
-  function decode(value: string) {
-    entities.innerHTML = value.replaceAll('<', '&lt;');
-    return entities.value;
-  }
-  return rows.map(row => ({
-    ...row, title: decode(row.title), artist: decode(row.artist), album: decode(row.album),
-  }));
+  return rows.map(decodeTrack);
 }
 
 export function parseLrc(raw: string): LyricLine[] {

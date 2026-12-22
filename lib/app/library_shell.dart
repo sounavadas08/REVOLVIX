@@ -604,7 +604,9 @@ class _LibraryShellState extends State<LibraryShell> {
             program: widget.program,
             artworkPath: playback.activeCoverPath,
             artworkUrl: playback.activeCoverUrl,
-            effects: _effects && library.setting('live-background') != 'off',
+            effects:
+                (Platform.isWindows || _effects) &&
+                library.setting('live-background') != 'off',
             reduceMotion: reduced,
             immersive: library.setting('preview-immersive') != 'off',
           ),

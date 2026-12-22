@@ -1,5 +1,6 @@
 import {
   Home,
+  History,
   Search,
   Library,
   Plus,
@@ -32,10 +33,11 @@ export function Sidebar({
   onCreatePlaylist,
   onImportAudio,
 }: SidebarProps) {
-  const navItems: Array<{ kind: 'home' | 'search' | 'library' | 'settings'; label: string; icon: typeof Home }> = [
+  const navItems: Array<{ kind: 'home' | 'search' | 'library' | 'history' | 'settings'; label: string; icon: typeof Home }> = [
     { kind: 'home', label: 'Home', icon: Home },
     { kind: 'search', label: 'Search', icon: Search },
     { kind: 'library', label: 'Your Library', icon: Library },
+    { kind: 'history', label: 'History', icon: History },
     { kind: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -78,7 +80,7 @@ export function Sidebar({
               key={kind}
               onClick={() =>
                 handleNav(
-                  kind === 'library' ? { kind: 'library', tab: 'playlists' } : { kind }
+                  kind === 'library' ? { kind, tab: 'playlists' } : kind === 'history' ? { kind, tab: 'listening' } : { kind }
                 )
               }
               className="flex items-center gap-3.5 w-full text-left px-3 py-2.5 rounded-xl font-medium text-sm cursor-pointer transition-colors"

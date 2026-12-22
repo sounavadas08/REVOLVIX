@@ -1635,14 +1635,27 @@ extension _WindowsShell on _LibraryShellState {
               ),
               _DesktopPanel.lyrics =>
                 playback.hasTrack
-                    ? LyricsPanel(
-                        key: ValueKey(playback.activeId),
-                        library: library,
-                        playback: playback,
-                        embedded: true,
-                        effects: _effects,
-                        reduced: _reduced,
-                        preview: widget.preview,
+                    ? Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (library.setting('live-background') != 'off')
+                            AmbientArtworkBackground(
+                              program: widget.program,
+                              artworkPath: playback.activeCoverPath,
+                              artworkUrl: playback.activeCoverUrl,
+                              effects: true,
+                              reduceMotion: _reduced,
+                            ),
+                          LyricsPanel(
+                            key: ValueKey(playback.activeId),
+                            library: library,
+                            playback: playback,
+                            embedded: true,
+                            effects: _effects,
+                            reduced: _reduced,
+                            preview: widget.preview,
+                          ),
+                        ],
                       )
                     : const Center(child: Text('Play a song to see lyrics.')),
               null => const SizedBox.shrink(),

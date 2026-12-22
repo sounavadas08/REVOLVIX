@@ -24,6 +24,28 @@ async function saavn(params, signal) {
   return response.json();
 }
 
+function artwork(image) {
+  const url = cdn(image);
+  return url?.replace(/([-_])(?:50x50|150x150)(?=\.jpg(?:$|\?))/i, (_, separator) => separator + '500x500') || '/revolvix-planet.png';
+}
+
+// Search and Home use the same CDN and identity restrictions. Do not expose
+// the provider's full metadata (including credentials for media playback).
+export function mapCollections(rows, kind) {
+  const items = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const id = String(row?.id ?? '');
+    if (row?.type !== kind || !/^\d{1,20}$/.test(id) || seen.has(id) ||
+        typeof row.title !== 'string' || !row.title.trim() ||
+        !/^https:\/\/www\.jiosaavn\.com\//.test(row.perma_url)) continue;
+    seen.add(id);
+    items.push({ id, kind, title: row.title.trim(), subtitle: row.subtitle || '',
+      cover: artwork(row.image) });
+  }
+  return items;
+}
+
 export function mapSongs(rows) {
   return rows.filter(playable).map(row => {
     const info = row.more_info;
@@ -32,12 +54,63 @@ export function mapSongs(rows) {
       id: 'jiosaavn:' + row.id, title: row.title,
       artist: artists?.join(', ') || row.subtitle?.split(' - ')[0] || 'Unknown Artist',
       album: info.album || 'Single', genre: row.language || 'Music',
-      cover: cdn(row.image) || '/media/north-relay.jpg',
+      cover: artwork(row.image),
       duration: Number(info.duration) || 0, source: 'online', formatLabel: 'JioSaavn',
       externalUrl: /^https:\/\/www\.jiosaavn\.com\/song\//.test(row.perma_url) ? row.perma_url : undefined,
       audioUrl: '/api/music/stream/' + row.id,
     };
   });
+}
+
+const shelves = {
+  new_trending: 'Trending Now', charts: 'Top Charts',
+  new_albums: 'New Releases', top_playlists: 'Editorial Playlists',
+};
+
+export function mapHome(data) {
+  return Object.entries(shelves).flatMap(([key, title]) => {
+    const items = [];
+    const seen = new Set();
+    for (const row of Array.isArray(data?.[key]) ? data[key] : []) {
+      const id = String(row?.id ?? '');
+      const kind = row?.type;
+      if (!row?.title?.trim() || !/^https:\/\/www\.jiosaavn\.com\//.test(row.perma_url) ||
+          seen.has(kind + id)) continue;
+      let track;
+      if (kind === 'song') {
+        track = mapSongs([row])[0];
+        if (!track) continue;
+      } else if (!['playlist', 'album'].includes(kind) || !/^\d{1,20}$/.test(id)) continue;
+      seen.add(kind + id);
+      items.push({ id, kind, title: row.title, subtitle: track?.artist || row.subtitle || '',
+        cover: artwork(row.image), track });
+      if (items.length === 12) break;
+    }
+    return items.length ? [{ title, items }] : [];
+  });
+}
+
+async function browse(path, signal) {
+  const seed = path.match(/^\/radio\/([\w-]{1,64})$/)?.[1];
+  if (seed) {
+    const station = await saavn({ __call: 'webradio.createEntityStation', ctx: 'android',
+      entity_id: JSON.stringify([seed]), entity_type: 'queue', pid: seed }, signal);
+    if (!station?.stationid) return [];
+    const data = await saavn({ __call: 'webradio.getSong', ctx: 'android',
+      stationid: station.stationid, k: '15' }, signal);
+    return mapSongs(Object.values(data ?? {}).map(entry => entry?.song));
+  }
+  if (path === '/home') {
+    return mapHome(await saavn({ __call: 'webapi.getLaunchData' }, signal));
+  }
+  const match = /^\/(playlist|album)\/(\d{1,20})$/.exec(path);
+  if (!match) return null;
+  const [, kind, id] = match;
+  const data = await saavn(kind === 'playlist'
+    ? { __call: 'playlist.getDetails', listid: id }
+    : { __call: 'content.getAlbumDetails', albumid: id }, signal);
+  if (String(data?.id) !== id || !Array.isArray(data.list)) return null;
+  return mapSongs(data.list);
 }
 
 // Only the ID is persisted in the browser. Ask JioSaavn for a fresh signed
@@ -97,6 +170,29 @@ export async function musicApi(req, res) {
     if (req.method !== 'GET') return res.writeHead(405).end();
     const id = pathname.match(/^\/stream\/([\w-]{1,64})$/)?.[1];
     if (id) return await streamSong(id, req, res, controller.signal);
+    if (pathname === '/playlists' || pathname === '/albums') {
+      const q = searchParams.get('q')?.trim();
+      if (!q || q.length > 250) return res.writeHead(400).end();
+      const playlist = pathname === '/playlists';
+      const genre = playlist && searchParams.get('genre') === '1';
+      const data = await saavn({
+        __call: playlist ? 'search.getPlaylistResults' : 'search.getAlbumResults',
+        q, n: genre ? '40' : '12', p: '1',
+      }, controller.signal);
+      if (!Array.isArray(data?.results)) throw new Error('Unexpected collection response');
+      // Artist pages can match a word in a musician's name, e.g. Rock.
+      // Keep those available for ordinary playlist searches.
+      const rows = genre ? data.results.filter(row =>
+        !/^(?:artist hits|made by|let.s play|artist selects)\s*[-:]/i.test(row?.title) &&
+        !row?.image?.includes('/editorial/logo/')) : data.results;
+      const items = mapCollections(rows, playlist ? 'playlist' : 'album').slice(0, 12);
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(items));
+    }
+    if (pathname !== '/search' && pathname !== '/youtube') {
+      const rows = await browse(pathname, controller.signal);
+      if (!rows) return res.writeHead(404).end();
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(rows));
+    }
     const q = searchParams.get('q')?.trim();
     if (!q || q.length > 250) return res.writeHead(400).end();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8500)]);

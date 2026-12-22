@@ -155,7 +155,7 @@ export class AudioEngine {
     }
   }
 
-  /** Returns normalized RMS level (0..1) of the currently playing local/builtin audio. */
+  /** Returns normalized RMS level (0..1) of the currently playing local audio. */
   getRmsLevel(): number {
     if (!this.analyser || !this.sampleBuf) return 1;
     this.analyser.getByteTimeDomainData(this.sampleBuf);

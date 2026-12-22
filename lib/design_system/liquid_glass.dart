@@ -30,12 +30,13 @@ ThemeData revolvixTheme(Brightness brightness) {
         onSurfaceVariant: dark ? mutedColor : const Color(0xff605c56),
         surfaceContainerHigh: dark ? MusicTheme.card : const Color(0xfff0e8d4),
       );
-  final baseText = (dark ? Typography.material2021().white : Typography.material2021().black)
-      .apply(
-        fontFamily: 'Roboto',
-        bodyColor: scheme.onSurface,
-        displayColor: scheme.onSurface,
-      );
+  final baseText =
+      (dark ? Typography.material2021().white : Typography.material2021().black)
+          .apply(
+            fontFamily: 'Roboto',
+            bodyColor: scheme.onSurface,
+            displayColor: scheme.onSurface,
+          );
   return ThemeData(
     fontFamily: 'Roboto',
     textTheme: baseText,
@@ -502,7 +503,11 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final next = GlassScope.qualityOf(context);
-    if (_quality != next) {
+    final still =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.highContrastOf(context);
+    if (_quality != next || _accessibilityStatic != still) {
+      _accessibilityStatic = still;
       _quality = next;
       _updateMotion();
     }
@@ -524,13 +529,25 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
   bool get _hasArtwork =>
       widget.artworkPath != null || widget.artworkUrl != null;
 
+  bool _accessibilityStatic = false;
+
+  bool get _drift =>
+      Platform.isWindows &&
+      _hasArtwork &&
+      widget.effects &&
+      !_accessibilityStatic &&
+      !widget.reduceMotion &&
+      _quality != GlassQuality.performance;
+
   void _updateMotion() {
     final animate =
-        widget.effects &&
-        !widget.reduceMotion &&
-        _quality == GlassQuality.ultra &&
-        _shader != null &&
-        !_hasArtwork;
+        _drift ||
+        (!_accessibilityStatic &&
+            widget.effects &&
+            !widget.reduceMotion &&
+            _quality == GlassQuality.ultra &&
+            _shader != null &&
+            !_hasArtwork);
     if (animate && !_motion.isAnimating) _motion.repeat();
     if (!animate && _motion.isAnimating) _motion.stop();
   }
@@ -559,6 +576,26 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
     });
   }
 
+  // Move an already painted, low-resolution wash. Keep the expensive blur
+  // below a repaint boundary so it is not recalculated for each animation tick.
+  Widget _movingWash(Widget child) {
+    if (!_drift) return child;
+    return AnimatedBuilder(
+      animation: _motion,
+      child: RepaintBoundary(child: child),
+      builder: (_, wash) {
+        final phase = _motion.value * 2 * math.pi;
+        return FractionalTranslation(
+          translation: Offset(.09 * math.sin(phase), .08 * math.cos(phase)),
+          child: Transform.scale(
+            scale: 1.28 + .06 * math.sin(phase),
+            child: wash,
+          ),
+        );
+      },
+    );
+  }
+
   ArtworkPalette _currentPalette() {
     if (widget.reduceMotion || _transitionDone) return _palette;
     final elapsed = DateTime.now().difference(_transitionStart).inMilliseconds;
@@ -575,6 +612,10 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
 
   @override
   Widget build(BuildContext context) {
+    if (Platform.isWindows &&
+        (!widget.effects || MediaQuery.highContrastOf(context))) {
+      return ColoredBox(color: Theme.of(context).colorScheme.surface);
+    }
     final light = Theme.of(context).brightness == Brightness.light;
     final quality = GlassScope.qualityOf(context);
     final path = widget.artworkPath;
@@ -596,29 +637,31 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
           children: [
             ColoredBox(color: base),
             ClipRect(
-              child: ImageFiltered(
-                imageFilter: ui.ImageFilter.blur(
-                  sigmaX: blurSigma,
-                  sigmaY: blurSigma,
-                  tileMode: TileMode.clamp,
+              child: _movingWash(
+                ImageFiltered(
+                  imageFilter: ui.ImageFilter.blur(
+                    sigmaX: blurSigma,
+                    sigmaY: blurSigma,
+                    tileMode: TileMode.clamp,
+                  ),
+                  child: path != null
+                      ? Image.file(
+                          File(path),
+                          fit: BoxFit.cover,
+                          cacheWidth: cacheWidth,
+                          gaplessPlayback: true,
+                          filterQuality: FilterQuality.low,
+                          errorBuilder: (_, _, _) => const SizedBox(),
+                        )
+                      : Image.network(
+                          url!,
+                          fit: BoxFit.cover,
+                          cacheWidth: cacheWidth,
+                          gaplessPlayback: true,
+                          filterQuality: FilterQuality.low,
+                          errorBuilder: (_, _, _) => const SizedBox(),
+                        ),
                 ),
-                child: path != null
-                    ? Image.file(
-                        File(path),
-                        fit: BoxFit.cover,
-                        cacheWidth: cacheWidth,
-                        gaplessPlayback: true,
-                        filterQuality: FilterQuality.low,
-                        errorBuilder: (_, _, _) => const SizedBox(),
-                      )
-                    : Image.network(
-                        url!,
-                        fit: BoxFit.cover,
-                        cacheWidth: cacheWidth,
-                        gaplessPlayback: true,
-                        filterQuality: FilterQuality.low,
-                        errorBuilder: (_, _, _) => const SizedBox(),
-                      ),
               ),
             ),
             ColoredBox(
@@ -649,8 +692,9 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
         ),
       );
     }
-    final shader =
-        widget.effects && quality == GlassQuality.ultra ? _shader : null;
+    final shader = widget.effects && quality == GlassQuality.ultra
+        ? _shader
+        : null;
     if (shader != null) {
       return RepaintBoundary(
         child: CustomPaint(

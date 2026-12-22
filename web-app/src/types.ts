@@ -3,8 +3,19 @@ export type RepeatMode = 'off' | 'all' | 'one';
 export type LyricTextSize = 'sm' | 'md' | 'lg' | 'xl';
 export type AudioQualityPref = 'lossless' | 'high' | 'saver';
 
+export interface SaavnItem {
+  id: string;
+  kind: 'playlist' | 'album' | 'song';
+  title: string;
+  subtitle: string;
+  cover: string;
+  track?: Track;
+}
+
 export type AppView =
   | { kind: 'home' }
+  | { kind: 'history'; tab: 'listening' | 'searches' }
+  | { kind: 'saavn'; item: SaavnItem }
   | { kind: 'search' }
   | { kind: 'library'; tab?: LibraryTab }
   | { kind: 'liked' }
@@ -26,7 +37,6 @@ export type SearchScope =
   | 'server';
 
 export type TrackSource =
-  | 'builtin'
   | 'local'
   | 'online'
   | 'archive'
@@ -52,6 +62,13 @@ export interface Track {
   mimeType?: string;
   fileSize?: number;
   importedAt?: number;
+}
+
+export interface Listen {
+  trackId: string;
+  // Online tracks can be replayed without adding them to the saved library.
+  track?: Track;
+  playedAt: number;
 }
 
 export interface Playlist {

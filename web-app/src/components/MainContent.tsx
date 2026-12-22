@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
@@ -9,15 +9,16 @@ import {
   FileUp,
   FolderOpen,
   Heart,
+  ListPlus,
   Loader2,
   Menu,
   Mic,
   Moon,
+  Pause,
   Pencil,
   Play,
   Plus,
   Radio,
-  RotateCcw,
   Search as SearchIcon,
   Server,
   Shuffle,
@@ -35,6 +36,8 @@ import type {
   CloudDevice,
   CloudSession,
   LibraryTab,
+  Listen,
+  SaavnItem,
   OpenSubsonicConfig,
   PlaybackCheckpoint,
   Playlist,
@@ -48,7 +51,8 @@ import { formatTime, formatTotalDuration, greetingForHour } from '../utils/forma
 import { indexLibrary, indexPlaylists, localMatches, predict } from '../utils/search';
 import { useCatalogSearch } from '../utils/useCatalogSearch';
 import { SearchBox } from './SearchBox';
-import { fetchAudiusTrending } from '../utils/online';
+import { HistoryPage } from './HistoryPage';
+import { CollectionSearch, SaavnCollection, SaavnHome } from './SaavnHome';
 import { exportPlaylistM3u8 } from '../utils/playlistIo';
 import type { SpotifyPlaylistSummary } from '../utils/spotifyImport';
 import { EQ_PRESETS } from '../utils/audioEngine';
@@ -65,6 +69,11 @@ interface MainContentProps {
   playlists: Playlist[];
   likedIds: Set<string>;
   recentIds: string[];
+  listens: Listen[];
+  onRemoveListen: (index: number) => void;
+  collectionKey: string;
+  onTogglePlayback: () => void;
+  onQueueAll: (songs: Track[]) => void;
   checkpoints: Record<string, PlaybackCheckpoint>;
   searchHistory: string[];
   searchQuery: string;
@@ -75,6 +84,10 @@ interface MainContentProps {
   theme: 'dark' | 'light';
   uiTier: UiTier;
   reduceMotion: boolean;
+  liveBackground: boolean;
+  blurLyrics: boolean;
+  onToggleBlurLyrics: () => void;
+  onToggleLiveBackground: () => void;
   pipeline: AudioPipelineSettings;
   // Integrations
   serverConfig: OpenSubsonicConfig | null;
@@ -97,7 +110,7 @@ interface MainContentProps {
   onCommitSearchHistory: (q: string) => void;
   onRemoveSearchHistory: (q: string) => void;
   onClearSearchHistory: () => void;
-  onPlayList: (tracks: Track[], startIndex: number, startAtSec?: number) => void;
+  onPlayList: (tracks: Track[], startIndex: number, startAtSec?: number, origin?: string) => void;
   onPlayPlaylist: (playlist: Playlist, shuffle?: boolean) => void;
   onToggleLike: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
@@ -118,7 +131,6 @@ interface MainContentProps {
   onToggleReduceMotion: () => void;
   onOpenAudioPipeline: () => void;
   onExportLibrary: () => void;
-  onResetDemoData: () => void;
   onServerConnect: (cfg: OpenSubsonicConfig, version: string) => Promise<void>;
   onServerSyncPlaylists: () => Promise<void>;
   onServerDisconnect: () => void;
@@ -169,7 +181,6 @@ const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: 'Esc', action: 'Close overlays' },
 ];
 
-const HOME_GENRES = ['All', 'Electronic', 'Indie', 'Pop', 'Chill', 'Focus', 'Workout'];
 
 export function MainContent(props: MainContentProps) {
   const {
@@ -231,7 +242,6 @@ export function MainContent(props: MainContentProps) {
     onToggleReduceMotion,
     onOpenAudioPipeline,
     onExportLibrary,
-    onResetDemoData,
     onServerConnect,
     onServerSyncPlaylists,
     onServerDisconnect,
@@ -245,16 +255,15 @@ export function MainContent(props: MainContentProps) {
     onStartRadioFromTrack,
   } = props;
 
-  const [homeGenre, setHomeGenre] = useState('All');
-  const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
-  const [trendingLoading, setTrendingLoading] = useState(false);
 
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [listeningVoice, setListeningVoice] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
 
+
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => { main.current?.scrollTo(0, 0); }, [view, searchQuery]);
 
   const trackMap = useMemo(() => {
     const map = new Map<string, Track>();
@@ -308,23 +317,8 @@ export function MainContent(props: MainContentProps) {
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [tracks]);
 
-  // Live Trending shelf from Audius (public API, graceful offline fallback)
-  useEffect(() => {
-    const controller = new AbortController();
-    setTrendingLoading(true);
-    fetchAudiusTrending(10, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setTrendingTracks(res);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setTrendingLoading(false);
-      });
-    return () => controller.abort();
-  }, []);
-
   useEffect(() => {
     setConfirmDeleteId(null);
-    setConfirmReset(false);
   }, [view.kind, view.kind === 'playlist' ? view.id : '']);
 
   const query = view.kind === 'search' ? searchQuery.trim() : '';
@@ -376,11 +370,6 @@ export function MainContent(props: MainContentProps) {
     }
   };
 
-  const homeFilteredTracks = useMemo(() => {
-    if (homeGenre === 'All') return tracks;
-    return tracks.filter((t) => t.genre.toLowerCase().includes(homeGenre.toLowerCase()));
-  }, [tracks, homeGenre]);
-
   const jumpBackInTiles = useMemo(() => {
     type Tile =
       | { kind: 'liked'; id: string; title: string; subtitle: string; cover?: string }
@@ -398,7 +387,7 @@ export function MainContent(props: MainContentProps) {
         track: t,
       });
     }
-    tiles.push({
+    if (likedTracks.length) tiles.push({
       kind: 'liked',
       id: 'liked-tile',
       title: 'Liked Songs',
@@ -412,17 +401,18 @@ export function MainContent(props: MainContentProps) {
         id: pl.id,
         title: pl.name,
         subtitle: `${pl.trackIds.length} songs`,
-        cover: pl.cover || firstTrack?.cover || '/media/coastline-echo.jpg',
+        cover: pl.cover || firstTrack?.cover || '/revolvix-planet.png',
         playlist: pl,
       });
     }
     return tiles.slice(0, 6);
   }, [recentTracks, likedTracks.length, playlists, trackMap]);
 
-  const jumpToGenreSearch = (genre: string) => {
-    onSearchQueryChange(genre);
-    onSearchScopeChange('all');
-    onCommitSearchHistory(genre);
+  const repeatSearch = (term: string) => {
+    const genre = BROWSE_CATEGORIES.some(cat => cat.name.toLowerCase() === term.toLowerCase());
+    onSearchQueryChange(term);
+    onSearchScopeChange(genre ? 'playlists' : 'all');
+    onCommitSearchHistory(term);
     onNavigate({ kind: 'search' });
   };
 
@@ -483,7 +473,12 @@ export function MainContent(props: MainContentProps) {
         {view.kind === 'search' ? (
           <div className="relative flex-1 max-w-lg ml-1 flex items-center gap-1.5">
             <SearchBox inputRef={searchInputRef} query={searchQuery} suggestions={suggestions}
-              onChange={onSearchQueryChange} onCommit={onCommitSearchHistory} />
+              onChange={value => {
+                if (searchScope === 'playlists' && BROWSE_CATEGORIES.some(cat => cat.name === searchQuery) && value !== searchQuery) {
+                  onSearchScopeChange('all');
+                }
+                onSearchQueryChange(value);
+              }} onCommit={onCommitSearchHistory} />
             <button
               onClick={handleVoiceSearch}
               title="Voice search"
@@ -578,12 +573,17 @@ export function MainContent(props: MainContentProps) {
   );
 
   const renderPlaylistCard = (pl: Playlist) => {
+    const playing = props.collectionKey === 'local:' + pl.id && isPlaying &&
+      !!currentTrackId && pl.trackIds.includes(currentTrackId);
     const firstTrack = pl.trackIds.map((id) => trackMap.get(id)).find(Boolean);
-    const cover = pl.cover || firstTrack?.cover || '/media/coastline-echo.jpg';
+    const cover = pl.cover || firstTrack?.cover || '/revolvix-planet.png';
     return (
       <div
         key={pl.id}
-        onClick={() => onNavigate({ kind: 'playlist', id: pl.id })}
+        onClick={() => {
+          if (query) onCommitSearchHistory(query);
+          onNavigate({ kind: 'playlist', id: pl.id });
+        }}
         className="rx-card-hover group p-4 rounded-2xl cursor-pointer flex flex-col"
         style={{
           background: 'var(--rx-card)',
@@ -595,13 +595,15 @@ export function MainContent(props: MainContentProps) {
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onPlayPlaylist(pl);
+              if (query) onCommitSearchHistory(query);
+              if (playing) props.onTogglePlayback();
+              else onPlayPlaylist(pl);
             }}
-            aria-label={`Play ${pl.name}`}
+            aria-label={(playing ? 'Pause ' : 'Play ') + pl.name}
             className="absolute bottom-2.5 right-2.5 w-11 h-11 rounded-full flex items-center justify-center shadow-xl opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all cursor-pointer hover:scale-105"
             style={{ background: 'var(--rx-accent)', color: 'var(--rx-accent-ink)' }}
           >
-            <Play size={19} fill="currentColor" className="ml-0.5" />
+            {playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor" className="ml-0.5"/>}
           </button>
         </div>
         <h3 className="font-bold text-sm truncate" style={{ color: 'var(--rx-text)' }}>
@@ -621,28 +623,6 @@ export function MainContent(props: MainContentProps) {
           {greetingForHour(new Date().getHours())}
         </h1>
 
-        {/* Genre filter chips */}
-        <div className="flex flex-wrap gap-2 mb-5">
-          {HOME_GENRES.map((g) => {
-            const active = homeGenre === g;
-            return (
-              <button
-                key={g}
-                onClick={() => setHomeGenre(g)}
-                className="px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-colors"
-                style={{
-                  background: active ? 'var(--rx-accent)' : 'var(--rx-card)',
-                  color: active ? 'var(--rx-accent-ink)' : 'var(--rx-muted)',
-                  border: active ? 'none' : '1px solid var(--rx-rim-soft)',
-                }}
-              >
-                {g}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Continue listening checkpoint banner */}
         {latestResume && (
           <div
             onClick={() => onPlayList([latestResume.track], 0, latestResume.cp.positionSec)}
@@ -675,6 +655,7 @@ export function MainContent(props: MainContentProps) {
           </div>
         )}
 
+        {jumpBackInTiles.length > 0 && <>
         <div className="text-xs font-semibold uppercase tracking-widest mb-3" style={{ color: 'var(--rx-muted)' }}>
           Jump back in
         </div>
@@ -727,128 +708,18 @@ export function MainContent(props: MainContentProps) {
             </div>
           ))}
         </div>
+        </>}
       </section>
-
-      {/* Made For You */}
-      <section>
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight">Made For You</h2>
-          <button
-            onClick={() => onNavigate({ kind: 'library', tab: 'playlists' })}
-            className="text-xs font-semibold hover:underline cursor-pointer"
-            style={{ color: 'var(--rx-muted)' }}
-          >
-            See all
-          </button>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-          {playlists.slice(0, 6).map(renderPlaylistCard)}
-        </div>
-      </section>
-
-      {/* Live Trending on Audius */}
-      {(trendingLoading || trendingTracks.length > 0) && (
-        <section>
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <h2 className="text-xl sm:text-2xl font-bold tracking-tight">Trending Online</h2>
-              <span
-                className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                style={{ background: 'rgba(104, 220, 146, 0.14)', color: 'var(--rx-accent)' }}
-              >
-                Audius Live
-              </span>
-            </div>
-            {trendingLoading && <Loader2 size={15} className="animate-spin opacity-60" />}
-          </div>
-          {trendingTracks.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-              {trendingTracks.slice(0, 5).map((t, idx) => (
-                <div
-                  key={t.id}
-                  onClick={() => onPlayList(trendingTracks, idx)}
-                  className="rx-card-hover group p-3 rounded-2xl cursor-pointer"
-                  style={{ background: 'var(--rx-card)', border: '1px solid var(--rx-rim-soft)' }}
-                >
-                  <div className="relative aspect-square rounded-xl overflow-hidden mb-2.5">
-                    <img src={t.cover} alt={t.title} className="w-full h-full object-cover" loading="lazy" />
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onStartRadioFromTrack(t);
-                      }}
-                      title="Start Song Radio"
-                      className="absolute top-2 right-2 p-1.5 rounded-full bg-black/55 text-white opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                    >
-                      <Radio size={13} />
-                    </button>
-                  </div>
-                  <div className="text-sm font-bold truncate">{t.title}</div>
-                  <div className="text-xs truncate" style={{ color: 'var(--rx-muted)' }}>
-                    {t.artist}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Popular Songs */}
-      <section>
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
-            {homeGenre === 'All' ? 'Popular Songs' : `${homeGenre} Tracks`}
-          </h2>
-          <button
-            onClick={() => onNavigate({ kind: 'library', tab: 'songs' })}
-            className="text-xs font-semibold hover:underline cursor-pointer"
-            style={{ color: 'var(--rx-muted)' }}
-          >
-            See all ({tracks.length})
-          </button>
-        </div>
-        <TrackTable
-          tracks={homeFilteredTracks.slice(0, 10)}
-          currentTrackId={currentTrackId}
-          isPlaying={isPlaying}
-          likedIds={likedIds}
-          checkpoints={checkpoints}
-          onPlayTrack={(_, idx) => onPlayList(homeFilteredTracks, idx)}
-          onToggleLike={onToggleLike}
-          onAddToQueue={onAddToQueue}
-          onAddToPlaylist={onOpenAddToPlaylist}
-          onOpenMenu={onOpenTrackMenu}
-          emptyLabel={`No tracks tagged “${homeGenre}” yet. Try importing local audio or searching online!`}
-        />
-      </section>
-
-      {/* Browse Moods & Genres */}
-      <section className="pb-4">
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight mb-4">
-          Browse Moods &amp; Genres
-        </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {BROWSE_CATEGORIES.map((cat) => (
-            <button
-              key={cat.name}
-              onClick={() => jumpToGenreSearch(cat.name)}
-              className="rx-card-hover h-24 rounded-2xl p-4 text-left font-bold text-white shadow-md cursor-pointer flex items-end"
-              style={{
-                background: `linear-gradient(135deg, ${cat.from} 0%, ${cat.to} 100%)`,
-                border: '1px solid rgba(255,255,255,0.12)',
-              }}
-            >
-              <span>{cat.name}</span>
-            </button>
-          ))}
-        </div>
-      </section>
+      <SaavnHome onPlay={onPlayList} onOpen={item => onNavigate({ kind: 'saavn', item })} />
     </div>
   );
 
   const renderSearch = () => {
     const q = searchQuery.trim();
+    const openCollection = (item: SaavnItem) => {
+      onCommitSearchHistory(q);
+      onNavigate({ kind: 'saavn', item });
+    };
     const scopes: Array<{ id: SearchScope; label: string }> = [
       { id: 'all', label: 'All' },
       { id: 'jiosaavn', label: 'JioSaavn' },
@@ -916,22 +787,21 @@ export function MainContent(props: MainContentProps) {
                   <h2 className="text-sm font-bold" style={{ color: 'var(--rx-muted)' }}>
                     Recent searches
                   </h2>
-                  <button
-                    onClick={onClearSearchHistory}
-                    className="text-xs hover:underline cursor-pointer"
-                    style={{ color: 'var(--rx-muted)' }}
-                  >
-                    Clear all
-                  </button>
+                  <div className="flex gap-4 text-xs">
+                    <button className="hover:underline cursor-pointer"
+                      onClick={() => onNavigate({ kind: 'history', tab: 'searches' })}>Search history</button>
+                    <button className="hover:underline cursor-pointer text-[var(--rx-muted)]"
+                      onClick={onClearSearchHistory}>Clear all</button>
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {searchHistory.map((item) => (
+                  {searchHistory.slice(0, 8).map((item) => (
                     <div
                       key={item}
                       className="flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full text-xs"
                       style={{ background: 'var(--rx-card)', border: '1px solid var(--rx-rim-soft)' }}
                     >
-                      <button onClick={() => { onSearchQueryChange(item); onCommitSearchHistory(item); }} className="cursor-pointer hover:underline">
+                      <button onClick={() => repeatSearch(item)} className="cursor-pointer hover:underline">
                         {item}
                       </button>
                       <button
@@ -949,12 +819,13 @@ export function MainContent(props: MainContentProps) {
             )}
 
             <section className="space-y-3">
-              <h2 className="text-lg font-bold">Browse categories</h2>
+              <h2 className="text-lg font-bold">Browse genres &amp; moods</h2>
+              <p className="text-sm text-[var(--rx-muted)]">Explore JioSaavn playlists by genre, language or mood.</p>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                 {BROWSE_CATEGORIES.map((cat) => (
                   <button
                     key={cat.name}
-                    onClick={() => jumpToGenreSearch(cat.name)}
+                    onClick={() => repeatSearch(cat.name)}
                     className="rx-card-hover h-28 rounded-2xl p-4 text-left font-bold text-white shadow-md cursor-pointer flex items-end"
                     style={{
                       background: `linear-gradient(135deg, ${cat.from} 0%, ${cat.to} 100%)`,
@@ -987,33 +858,19 @@ export function MainContent(props: MainContentProps) {
                   onAddToQueue={onAddToQueue}
                   onAddToPlaylist={onOpenAddToPlaylist}
                   onOpenMenu={onOpenTrackMenu}
-                  emptyLabel={`No local or built-in tracks match “${q}”.`}
+                  emptyLabel={`No library tracks match “${q}”.`}
                 />
               </section>
             )}
 
-            {(searchScope === 'all' || searchScope === 'playlists') &&
-              (fuzzyPlaylists.length > 0 || searchScope === 'playlists') && (
-                <section className="space-y-3">
-                  <h2 className="text-lg font-bold">Playlists ({fuzzyPlaylists.length})</h2>
-                  {fuzzyPlaylists.length === 0 ? (
-                    <div
-                      className="rounded-2xl p-8 text-sm text-center"
-                      style={{
-                        background: 'var(--rx-card)',
-                        border: '1px solid var(--rx-rim-soft)',
-                        color: 'var(--rx-muted)',
-                      }}
-                    >
-                      No playlists match “{q}”.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-                      {fuzzyPlaylists.map(renderPlaylistCard)}
-                    </div>
-                  )}
-                </section>
-              )}
+            {fuzzyPlaylists.length > 0 && (
+              <section className="space-y-3">
+                <h2 className="text-lg font-bold">Your playlists ({fuzzyPlaylists.length})</h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+                  {fuzzyPlaylists.map(renderPlaylistCard)}
+                </div>
+              </section>
+            )}
 
             {searchScope !== 'library' && searchScope !== 'playlists' && (
               <section className="space-y-3 pb-4">
@@ -1050,14 +907,12 @@ export function MainContent(props: MainContentProps) {
                     currentTrackId={currentTrackId}
                     isPlaying={isPlaying}
                     likedIds={likedIds}
-                    onPlayTrack={(track) => {
+                    onPlayTrack={(track, index) => {
                       onCommitSearchHistory(q);
                       if (track.metadataOnly) {
                         onOpenTrackMenu(track);
                       } else {
-                        const playable = combinedOnline.filter((t) => !t.metadataOnly);
-                        const pIdx = playable.findIndex((t) => t.id === track.id);
-                        onPlayList(playable, Math.max(0, pIdx));
+                        onPlayList(combinedOnline, index);
                       }
                     }}
                     onToggleLike={onToggleLike}
@@ -1069,6 +924,13 @@ export function MainContent(props: MainContentProps) {
                   <p className="text-sm" style={{ color: 'var(--rx-muted)' }}>No matches for “{q}”.</p>
                 )}
               </section>
+            )}
+            {q.length >= 2 && (showSaavn || searchScope === 'playlists') && (
+              <CollectionSearch key={'playlist:' + q} query={q} kind="playlist"
+                expanded={searchScope === 'playlists'} open={openCollection}/>
+            )}
+            {q.length >= 2 && showSaavn && (
+              <CollectionSearch key={'album:' + q} query={q} kind="album" expanded={false} open={openCollection}/>
             )}
           </div>
         )}
@@ -1252,7 +1114,9 @@ export function MainContent(props: MainContentProps) {
       {tab === 'recent' && (
         <div className="space-y-3">
           {recentTracks.length > 0 && (
-            <div className="flex justify-end">
+            <div className="flex justify-between">
+              <button className="text-sm hover:underline cursor-pointer"
+                onClick={() => onNavigate({ kind: 'history', tab: 'listening' })}>Listening history</button>
               <button
                 onClick={onClearRecent}
                 className="text-xs hover:underline cursor-pointer"
@@ -1386,9 +1250,11 @@ export function MainContent(props: MainContentProps) {
     }
 
     const isReadonlyServer = pl.source === 'server';
+    const origin = 'local:' + pl.id;
+    const active = props.collectionKey === origin && !!currentTrackId && pl.trackIds.includes(currentTrackId);
     const plTracks = pl.trackIds.map((tid) => trackMap.get(tid)).filter((t): t is Track => Boolean(t));
     const totalSec = plTracks.reduce((sum, t) => sum + t.duration, 0);
-    const cover = pl.cover || plTracks[0]?.cover || '/media/coastline-echo.jpg';
+    const cover = pl.cover || plTracks[0]?.cover || '/revolvix-planet.png';
 
     return (
       <div key={`pl-${pl.id}`} className="rx-view-enter px-4 sm:px-8 py-6 space-y-6 max-w-[1400px]">
@@ -1437,13 +1303,16 @@ export function MainContent(props: MainContentProps) {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
-            onClick={() => onPlayPlaylist(pl, false)}
+            onClick={() => active && isPlaying ? props.onTogglePlayback() : onPlayPlaylist(pl, false)}
             disabled={plTracks.length === 0}
             className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full text-sm font-bold cursor-pointer disabled:opacity-40"
             style={{ background: 'var(--rx-accent)', color: 'var(--rx-accent-ink)' }}
           >
-            <Play size={16} fill="currentColor" />
-            Play
+            {active && isPlaying ? <><Pause size={16} fill="currentColor"/> Pause</> : <><Play size={16} fill="currentColor"/> Play</>}
+          </button>
+          <button onClick={() => props.onQueueAll(plTracks)} disabled={!plTracks.length}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-sm font-semibold cursor-pointer bg-[var(--rx-card)] disabled:opacity-40">
+            <ListPlus size={16}/> Add to queue
           </button>
           <button
             onClick={() => onPlayPlaylist(pl, true)}
@@ -1517,11 +1386,11 @@ export function MainContent(props: MainContentProps) {
 
         <TrackTable
           tracks={plTracks}
-          currentTrackId={currentTrackId}
+          currentTrackId={active ? currentTrackId : null}
           isPlaying={isPlaying}
           likedIds={likedIds}
           checkpoints={checkpoints}
-          onPlayTrack={(_, idx) => onPlayList(plTracks, idx)}
+          onPlayTrack={(track, idx) => active && track.id === currentTrackId ? props.onTogglePlayback() : onPlayList(plTracks, idx, 0, origin)}
           onToggleLike={onToggleLike}
           onAddToQueue={onAddToQueue}
           onAddToPlaylist={onOpenAddToPlaylist}
@@ -1539,7 +1408,7 @@ export function MainContent(props: MainContentProps) {
       kind === 'album'
         ? tracks.filter((t) => (t.album || 'Single') === name)
         : tracks.filter((t) => (t.artist || 'Unknown Artist') === name);
-    const cover = items[0]?.cover || '/media/coastline-echo.jpg';
+    const cover = items[0]?.cover || '/revolvix-planet.png';
     const totalSec = items.reduce((sum, t) => sum + t.duration, 0);
 
     return (
@@ -1660,6 +1529,24 @@ export function MainContent(props: MainContentProps) {
         </div>
         <ChevronRight size={18} style={{ color: 'var(--rx-muted)' }} className="shrink-0" />
       </button>
+
+      <section className="rounded-2xl p-5 space-y-4 bg-[var(--rx-card)] border border-[var(--rx-rim-soft)]">
+        <h2 className="font-bold">Lyrics &amp; appearance</h2>
+        {([
+          ['Blur unfocused lyrics', 'Soften timed lyrics around the active line.', props.blurLyrics, props.onToggleBlurLyrics],
+          ['Live Background', 'Use moving cover art in Now Playing and Lyrics.', props.liveBackground, props.onToggleLiveBackground],
+        ] as const).map(([label, detail, checked, toggle]) => (
+          <div key={label} className="flex items-center justify-between gap-4">
+            <div><div className="font-semibold text-sm">{label}</div>
+              <div className="text-xs text-[var(--rx-muted)]">{detail}</div></div>
+            <button className="rx-toggle" role="switch" aria-label={label} aria-checked={checked}
+              data-checked={checked} onClick={toggle}
+              style={{ background: checked ? 'var(--rx-accent)' : 'var(--rx-elevated)' }}>
+              <span className="rx-toggle-thumb" />
+            </button>
+          </div>
+        ))}
+      </section>
 
       {/* Audio Pipeline & EQ */}
       <section
@@ -1831,36 +1718,6 @@ export function MainContent(props: MainContentProps) {
             <Download size={14} />
             Export JSON Backup
           </button>
-          {confirmReset ? (
-            <div className="inline-flex items-center gap-2">
-              <span className="text-xs text-red-400">Reset all playlists &amp; likes?</span>
-              <button
-                onClick={() => {
-                  onResetDemoData();
-                  setConfirmReset(false);
-                }}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-red-500 text-white cursor-pointer"
-              >
-                Reset
-              </button>
-              <button
-                onClick={() => setConfirmReset(false)}
-                className="px-3 py-1.5 rounded-xl text-xs cursor-pointer"
-                style={{ color: 'var(--rx-muted)' }}
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              onClick={() => setConfirmReset(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer hover:bg-red-500/15 text-red-400"
-              style={{ background: 'var(--rx-elevated)', border: '1px solid var(--rx-rim)' }}
-            >
-              <RotateCcw size={14} />
-              Reset Demo Data
-            </button>
-          )}
         </div>
       </section>
 
@@ -1896,7 +1753,7 @@ export function MainContent(props: MainContentProps) {
             REVOLVIX Web App
           </div>
           <p>
-            Bundled preview tracks + persistent IndexedDB local library with Web Audio DSP. Online
+            Your local library uses IndexedDB and Web Audio DSP. Online
             providers include JioSaavn, YouTube, SoundCloud, Audius, Internet Archive, MusicBrainz metadata, LRCLIB
             lyrics, OpenSubsonic self-hosted servers, Spotify PKCE import, and Supabase cloud sync.
           </p>
@@ -1937,11 +1794,27 @@ export function MainContent(props: MainContentProps) {
     </div>
   );
 
+  const origin = view.kind === 'saavn' ? 'jiosaavn:' + view.item.kind + ':' + view.item.id : '';
   return (
-    <main className="flex-1 h-full overflow-y-auto min-w-0 relative">
+    <main ref={main} className="flex-1 h-full overflow-y-auto min-w-0 relative">
       {renderTopBar()}
       {view.kind === 'home' && renderHome()}
+      {view.kind === 'saavn' && (
+        <SaavnCollection key={view.item.kind + view.item.id} item={view.item}
+          onBack={onGoBack} onPlay={(songs, index) => onPlayList(songs, index, 0, origin)}
+          active={props.collectionKey === origin} onTogglePlayback={props.onTogglePlayback}
+          onQueueAll={props.onQueueAll} currentTrackId={props.collectionKey === origin ? currentTrackId : null}
+          isPlaying={isPlaying} likedIds={likedIds} onToggleLike={onToggleLike}
+          onAddToQueue={onAddToQueue} onAddToPlaylist={onOpenAddToPlaylist}
+          onOpenMenu={onOpenTrackMenu} />
+      )}
       {view.kind === 'search' && renderSearch()}
+      {view.kind === 'history' && (
+        <HistoryPage tab={view.tab} trackMap={trackMap} listens={props.listens} searches={searchHistory}
+          onTab={tab => onNavigate({ kind: 'history', tab })} onSearch={repeatSearch}
+          onPlay={onPlayList} onQueue={onAddToQueue} onRemoveListen={props.onRemoveListen}
+          onRemoveSearch={onRemoveSearchHistory} onClear={view.tab === 'listening' ? onClearRecent : onClearSearchHistory}/>
+      )}
       {view.kind === 'library' && renderLibrary(view.tab)}
       {view.kind === 'liked' && renderLiked()}
       {view.kind === 'playlist' && renderPlaylist(view.id)}

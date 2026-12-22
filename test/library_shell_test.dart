@@ -274,6 +274,51 @@ class _EmptySync extends Fake implements LibrarySync {
 }
 
 void main() {
+  testWidgets('Windows artwork moves only when live motion is allowed', (
+    tester,
+  ) async {
+    Widget background({
+      bool reduced = false,
+      bool contrast = false,
+      bool enabled = true,
+      GlassQuality quality = GlassQuality.balanced,
+    }) => MaterialApp(
+      home: MediaQuery(
+        data: MediaQueryData(highContrast: contrast),
+        child: GlassScope(
+          quality: quality,
+          enabled: true,
+          program: null,
+          child: AmbientArtworkBackground(
+            artworkPath: 'assets/branding/revolvix_mark.png',
+            effects: enabled,
+            reduceMotion: reduced,
+          ),
+        ),
+      ),
+    );
+    final wash = find.descendant(
+      of: find.byType(AmbientArtworkBackground),
+      matching: find.byType(FractionalTranslation),
+    );
+    await tester.pumpWidget(background());
+    final start = tester.widget<FractionalTranslation>(wash).translation;
+    await tester.pump(const Duration(seconds: 5));
+    expect(
+      tester.widget<FractionalTranslation>(wash).translation,
+      isNot(start),
+    );
+    for (final still in [
+      background(reduced: true),
+      background(contrast: true),
+      background(quality: GlassQuality.performance),
+      background(enabled: false),
+    ]) {
+      await tester.pumpWidget(still);
+      expect(wash, findsNothing);
+    }
+  }, skip: !Platform.isWindows);
+
   testWidgets(
     'Windows shell keeps playback across library, search and panels',
     (tester) async {
@@ -292,6 +337,10 @@ void main() {
         await library.importFiles([XFile(file.path)]);
       });
       final track = library.tracks().single;
+      library.saveLyrics(
+        track.id,
+        '[00:00.00]One\n[00:01.00]Two\n[00:02.00]Three',
+      );
       final list = library.createPlaylist('Road Songs');
       library.addTrackToPlaylist(list.id, track.id);
       final parsed = parseDesktopPlaylist(
@@ -356,8 +405,19 @@ void main() {
       expect(find.text('Queue'), findsOneWidget);
 
       await tap(find.byTooltip('Close panel'));
+      await tap(find.byTooltip('Lyrics'));
+      double blur() => tester
+          .widget<LyricView>(find.byType(LyricView))
+          .preset!
+          .distanceBlur
+          .sigmaPerLine;
+      expect(blur(), greaterThan(0));
+      expect(find.byType(AmbientArtworkBackground), findsOneWidget);
+      await tap(find.byTooltip('Close panel'));
       await tap(find.byTooltip('Expand Now Playing'));
       expect(find.byType(PlayerScreen), findsOneWidget);
+      await tap(find.text('Lyrics'));
+      expect(blur(), greaterThan(0));
       await tap(find.byTooltip('Close Now Playing'));
       await tap(find.text('Search'));
       expect(find.byType(TextField), findsOneWidget);
@@ -369,6 +429,14 @@ void main() {
       expect(find.byTooltip('Rename playlist'), findsOneWidget);
       await tap(find.text('Settings'));
       expect(find.text('Keyboard Shortcuts'), findsOneWidget);
+      for (final label in ['Blur unfocused lyrics', 'Live Background']) {
+        await tester.ensureVisible(find.text(label));
+        await tap(find.text(label));
+      }
+      await tap(find.byTooltip('Lyrics'));
+      expect(blur(), 0);
+      expect(find.byType(AmbientArtworkBackground), findsNothing);
+      await tap(find.byTooltip('Close panel'));
       tester.view.physicalSize = const Size(780, 590);
       await frame();
       await tap(find.byTooltip('Audio controls'));

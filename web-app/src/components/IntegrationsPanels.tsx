@@ -134,7 +134,7 @@ export function TrackOptionsModal({
           {track.album && row(<Disc3 size={16} />, `Go to album: ${track.album}`, onGoToAlbum)}
           {row(<User size={16} />, `Go to artist: ${track.artist}`, onGoToArtist)}
 
-          {(track.source === 'builtin' || track.source === 'local' || (track.downloadable && track.audioUrl)) && (
+          {(track.source === 'local' || (track.downloadable && track.audioUrl)) && (
             <a
               href={track.audioUrl}
               download={`${track.artist} - ${track.title}`}

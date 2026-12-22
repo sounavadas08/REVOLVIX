@@ -534,7 +534,10 @@ export function LyricsPanel({
 
   useEffect(() => {
     setEditing(false);
-    if (!track || savedLyrics) return;
+    if (!track || savedLyrics) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     fetchLyrics(track).then((found) => {
@@ -545,7 +548,7 @@ export function LyricsPanel({
     return () => {
       active = false;
     };
-  }, [track?.id]);
+  }, [track?.id, savedLyrics, onSaveLyrics]);
 
   const synced = savedLyrics?.synced;
   const activeIdx = synced
@@ -554,9 +557,14 @@ export function LyricsPanel({
 
   useEffect(() => {
     if (activeIdx >= 0 && activeLineRef.current) {
-      activeLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const line = activeLineRef.current;
+      const pane = line.closest<HTMLElement>('.rx-lyrics-scroll');
+      if (!pane) return;
+      const offset = line.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+      const still = line.closest('.tier-reduce, .tier-performance') || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      pane.scrollBy({ top: offset - (pane.clientHeight - line.clientHeight) / 2, behavior: still ? 'instant' : 'smooth' });
     }
-  }, [activeIdx]);
+  }, [activeIdx, textSize, track?.id, editing]);
 
   const cycleSize = () => {
     const order: LyricTextSize[] = ['sm', 'md', 'lg', 'xl'];
@@ -661,7 +669,7 @@ export function LyricsPanel({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="rx-lyrics-scroll flex-1 overflow-y-auto p-4">
         {!track ? (
           <div className="text-xs" style={{ color: 'var(--rx-muted)' }}>
             Play a song to view synced or local lyrics.
@@ -712,13 +720,15 @@ export function LyricsPanel({
                   key={`${line.time}-${i}`}
                   ref={isActive ? activeLineRef : undefined}
                   onClick={() => onSeek(line.time)}
-                  className="block w-full text-left transition-all cursor-pointer rounded-lg px-2 py-1"
+                  aria-current={isActive ? 'true' : undefined}
+                  className="rx-lyric-line block w-full text-left transition-all cursor-pointer rounded-lg px-2 py-1"
                   style={{
+                    '--line-blur': activeIdx < 0 ? '0px' : Math.min(3, Math.abs(i - activeIdx) * 0.75) + 'px',
                     color: isActive ? 'var(--rx-accent)' : 'var(--rx-muted)',
                     fontSize: isActive ? fs.active : fs.normal,
                     fontWeight: isActive ? 700 : 500,
                     background: isActive ? 'rgba(104, 220, 146, 0.08)' : 'transparent',
-                  }}
+                  } as React.CSSProperties}
                 >
                   {line.text}
                 </button>
@@ -755,12 +765,19 @@ export function LyricsPanel({
 
   return (
     <aside
-      className="rx-glass w-80 max-w-full h-full flex flex-col shrink-0 z-20"
+      className="rx-glass rx-lyrics-drawer relative isolate overflow-hidden w-80 max-w-full h-full flex flex-col shrink-0 z-20"
       style={{ borderTop: 'none', borderRight: 'none', borderBottom: 'none' }}
     >
+      {track && <LiveCover src={track.cover} />}
       {content}
     </aside>
   );
+}
+
+function LiveCover({ src }: { src: string }) {
+  return <div key={src} aria-hidden="true" className="rx-cover-wash pointer-events-none absolute inset-0 overflow-hidden">
+    <img src={src} alt="" className="w-full h-full object-cover" />
+  </div>;
 }
 
 interface FullscreenPlayerProps {
@@ -823,14 +840,7 @@ export function FullscreenPlayer({
       className="fixed inset-0 z-[60] flex flex-col overflow-hidden"
       style={{ background: 'var(--rx-canvas)' }}
     >
-      {/* Ambient artwork blur wash */}
-      <img
-        src={track.cover}
-        alt=""
-        aria-hidden="true"
-        className="absolute inset-0 w-full h-full object-cover scale-125 opacity-35 pointer-events-none"
-        style={{ filter: 'blur(64px)' }}
-      />
+      <LiveCover src={track.cover} />
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
@@ -857,7 +867,7 @@ export function FullscreenPlayer({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          {(track.source === 'builtin' || track.source === 'local') && (
+          {(track.source === 'local') && (
             <a
               href={track.audioUrl}
               download={`${track.artist} - ${track.title}.mp3`}
@@ -1026,18 +1036,21 @@ export function FullscreenPlayer({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
+                          aria-label="Move up" disabled={i === currentIndex + 1}
                           onClick={() => onMoveQueue(i, -1)}
-                          className="p-1 hover:bg-white/10 rounded cursor-pointer"
+                          className="p-1 hover:bg-white/10 rounded cursor-pointer disabled:opacity-30"
                         >
                           <ArrowUp size={13} />
                         </button>
                         <button
+                          aria-label="Move down" disabled={i === queue.length - 1}
                           onClick={() => onMoveQueue(i, 1)}
-                          className="p-1 hover:bg-white/10 rounded cursor-pointer"
+                          className="p-1 hover:bg-white/10 rounded cursor-pointer disabled:opacity-30"
                         >
                           <ArrowDown size={13} />
                         </button>
                         <button
+                          aria-label="Remove from queue"
                           onClick={() => onRemoveQueue(i)}
                           className="p-1 hover:bg-red-500/20 rounded cursor-pointer"
                         >

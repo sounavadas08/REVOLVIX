@@ -5,6 +5,7 @@ import type {
   CloudConfig,
   CloudDevice,
   CloudSession,
+  Listen,
   OpenSubsonicConfig,
   PlaybackCheckpoint,
   Playlist,
@@ -16,7 +17,8 @@ import type {
   Track,
   UiTier,
 } from './types';
-import { BUILTIN_PLAYLISTS, BUILTIN_TRACKS } from './data/catalog';
+import { canPlay, historyLimit, moveUpcoming, prepareQueue, recentTracks, rememberSearch, restoreUpcoming, shuffleUpcoming } from './utils/playback';
+import { realEntries, realIds, realPlaylists, realTracks } from './utils/libraryCleanup';
 import { parseAudioFilename } from './utils/format';
 import { AudioEngine, DEFAULT_PIPELINE } from './utils/audioEngine';
 import {
@@ -28,6 +30,8 @@ import {
 } from './utils/localDb';
 import {
   fetchAudiusRelated,
+  decodeTrack,
+  searchJioSaavn,
   resolveInternetArchiveStream,
   searchAudiusTracks,
   searchItunesPreviews,
@@ -93,15 +97,33 @@ function saveJson(key: string, value: unknown): void {
   }
 }
 
-const DEFAULT_COVER_POOL = [
-  '/media/coastline-echo.jpg',
-  '/media/north-relay.jpg',
-  '/media/june-avenue.jpg',
-  '/media/mira-vale.jpg',
-];
+// Preserve the original unscoped keys for guests and never show another
+// profile's recents while an account switch is being rendered.
+function useProfileValue<T>(key: string, initial: (key: string) => T) {
+  const [state, setState] = useState(() => ({ key, value: initial(key) }));
+  if (state.key !== key) setState({ key, value: initial(key) });
+  useEffect(() => saveJson(state.key, state.value), [state]);
+  const update = useCallback((next: T | ((previous: T) => T)) => {
+    setState(prev => prev.key !== key ? prev : {
+      key, value: typeof next === 'function' ? (next as (v: T) => T)(prev.value) : next,
+    });
+  }, [key]);
+  return [state.value, update] as const;
+}
+
+// Some JioSaavn images are available only as thumbnails. Handle the error
+// once for cards, song rows, Now Playing, history and both queue views.
+function recoverArtwork(event: React.SyntheticEvent) {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !img.src) return;
+  const url = new URL(img.src);
+  if (!url.hostname.endsWith('.saavncdn.com')) return;
+  const small = img.src.replace(/500x500(?=\.jpg(?:$|\?))/i, '150x150');
+  img.src = small === img.src ? '/revolvix-planet.png' : small;
+}
 
 function isLocalDspEligible(track: Track | null): boolean {
-  return Boolean(track && (track.source === 'builtin' || track.source === 'local'));
+  return track?.source === 'local';
 }
 
 export function App() {
@@ -109,6 +131,8 @@ export function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadJson<'dark' | 'light'>('theme', 'dark'));
   const [uiTier, setUiTier] = useState<UiTier>(() => loadJson<UiTier>('uiTier', 'ultra'));
   const [reduceMotion, setReduceMotion] = useState<boolean>(() => loadJson<boolean>('reduceMotion', false));
+  const [blurLyrics, setBlurLyrics] = useState(() => loadJson('blurLyrics', true));
+  const [liveBackground, setLiveBackground] = useState(() => loadJson('liveBackground', true));
   const [pipeline, setPipeline] = useState<AudioPipelineSettings>(() => ({
     ...DEFAULT_PIPELINE,
     ...loadJson<Partial<AudioPipelineSettings>>('pipeline', {}),
@@ -140,19 +164,14 @@ export function App() {
 
   // Library & synced metadata
   const [localTracks, setLocalTracks] = useState<Track[]>([]);
-  const [savedOnlineTracks, setSavedOnlineTracks] = useState<Track[]>(() => loadJson<Track[]>('onlineTracks', []));
+  const [savedOnlineTracks, setSavedOnlineTracks] = useState<Track[]>(() => realTracks(loadJson<Track[]>('onlineTracks', [])));
   const [serverTracks, setServerTracks] = useState<Track[]>([]);
   const [serverPlaylists, setServerPlaylists] = useState<Playlist[]>([]);
   const [durationOverrides, setDurationOverrides] = useState<Record<string, number>>({});
-  const [playlists, setPlaylists] = useState<Playlist[]>(() => loadJson<Playlist[]>('playlists', BUILTIN_PLAYLISTS));
-  const [likedIdsList, setLikedIdsList] = useState<string[]>(() => loadJson<string[]>('likedIds', ['rx-01', 'rx-04']));
-  const [recentIds, setRecentIds] = useState<string[]>(() => loadJson<string[]>('recentIds', ['rx-01', 'rx-02']));
-  const [checkpoints, setCheckpoints] = useState<Record<string, PlaybackCheckpoint>>(() =>
-    loadJson<Record<string, PlaybackCheckpoint>>('checkpoints', {})
-  );
-  const [searchHistory, setSearchHistory] = useState<string[]>(() => loadJson<string[]>('searchHistory', []));
+  const [playlists, setPlaylists] = useState<Playlist[]>(() => realPlaylists(loadJson<Playlist[]>('playlists', [])));
+  const [likedIdsList, setLikedIdsList] = useState<string[]>(() => realIds(loadJson<string[]>('likedIds', [])));
   const [lyricsById, setLyricsById] = useState<Record<string, SavedLyrics>>(() =>
-    loadJson<Record<string, SavedLyrics>>('lyricsById', {})
+    realEntries(loadJson<Record<string, SavedLyrics>>('lyricsById', {}))
   );
 
   // Integrations
@@ -166,6 +185,14 @@ export function App() {
   const [cloudSession, setCloudSession] = useState<CloudSession | null>(() =>
     loadJson<CloudSession | null>('cloudSession', null)
   );
+  const profile = cloudSession ? ':' + cloudSession.userId : '';
+  const [listens, setListens] = useProfileValue<Listen[]>('listens' + profile, key =>
+    loadJson(key, realIds(loadJson<string[]>('recentIds' + profile, [])).map(trackId => ({ trackId, playedAt: 0 })))
+  );
+  const recentIds = useMemo(() => recentTracks(listens), [listens]);
+  const [checkpoints, setCheckpoints] = useProfileValue<Record<string, PlaybackCheckpoint>>(
+    'checkpoints' + profile, key => realEntries(loadJson<Record<string, PlaybackCheckpoint>>(key, {})));
+  const [searchHistory, setSearchHistory] = useProfileValue<string[]>('searchHistory' + profile, key => loadJson(key, []));
   const [cloudDevices, setCloudDevices] = useState<CloudDevice[]>([]);
   const [remoteDevices, setRemoteDevices] = useState<RemotePlaybackDevice[]>([]);
   const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
@@ -179,8 +206,15 @@ export function App() {
   const [backupQuery, setBackupQuery] = useState('');
 
   // Playback state
-  const [queue, setQueue] = useState<Track[]>(() => BUILTIN_TRACKS);
+  const [queue, setQueue] = useState<Track[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
+  const [collectionKey, setCollectionKey] = useState('');
+  const [playRevision, setPlayRevision] = useState(0);
+  const requestRef = useRef(0);
+  // null awaits the first playing event. undefined means this play was
+  // removed and must not reappear on a later timeupdate or resume.
+  const recordedProfile = useRef<string | null | undefined>(null);
+  const originalOrder = useRef<Track[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [liveDuration, setLiveDuration] = useState(0);
@@ -219,7 +253,6 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const blobUrlsRef = useRef<string[]>([]);
   const toastSeqRef = useRef(1);
-  const pendingAutoplayRef = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const activeSrcRef = useRef<string | null>(null);
   const silentSinceRef = useRef<number | null>(null);
@@ -236,12 +269,15 @@ export function App() {
   // Merge all known tracks with live duration overrides
   const tracks = useMemo(() => {
     const byId = new Map<string, Track>();
-    for (const t of [...localTracks, ...BUILTIN_TRACKS, ...serverTracks, ...savedOnlineTracks]) {
+    for (const { track } of listens) {
+      if (track && !byId.has(track.id)) byId.set(track.id, track);
+    }
+    for (const t of [...localTracks, ...serverTracks, ...savedOnlineTracks]) {
       const override = durationOverrides[t.id];
       byId.set(t.id, override && override > 0 ? { ...t, duration: override } : t);
     }
     return Array.from(byId.values());
-  }, [localTracks, serverTracks, savedOnlineTracks, durationOverrides]);
+  }, [localTracks, serverTracks, savedOnlineTracks, durationOverrides, listens]);
 
   const likedIds = useMemo(() => new Set(likedIdsList), [likedIdsList]);
   const currentTrack = queue[queueIndex] ?? null;
@@ -254,7 +290,7 @@ export function App() {
 
   const findBackup = (query: string) => {
     getActiveAudio()?.pause();
-    pendingAutoplayRef.current = false;
+    requestRef.current++;
     setIsPlaying(false);
     setBackupQuery(query);
   };
@@ -268,13 +304,17 @@ export function App() {
   useEffect(() => saveJson('theme', theme), [theme]);
   useEffect(() => saveJson('uiTier', uiTier), [uiTier]);
   useEffect(() => saveJson('reduceMotion', reduceMotion), [reduceMotion]);
+  useEffect(() => saveJson('blurLyrics', blurLyrics), [blurLyrics]);
+  useEffect(() => saveJson('liveBackground', liveBackground), [liveBackground]);
   useEffect(() => saveJson('pipeline', pipeline), [pipeline]);
   useEffect(() => saveJson('onlineTracks', savedOnlineTracks), [savedOnlineTracks]);
   useEffect(() => saveJson('playlists', playlists), [playlists]);
   useEffect(() => saveJson('likedIds', likedIdsList), [likedIdsList]);
-  useEffect(() => saveJson('recentIds', recentIds), [recentIds]);
-  useEffect(() => saveJson('checkpoints', checkpoints), [checkpoints]);
-  useEffect(() => saveJson('searchHistory', searchHistory), [searchHistory]);
+  useEffect(() => saveJson('recentIds' + profile, recentIds), [recentIds, profile]);
+  useEffect(() => {
+    setSearchQuery('');
+    setSearchScope('all');
+  }, [profile]);
   useEffect(() => saveJson('lyricsById', lyricsById), [lyricsById]);
   useEffect(() => saveJson('serverConfig', serverConfig), [serverConfig]);
   useEffect(() => saveJson('cloudConfig', cloudConfig), [cloudConfig]);
@@ -295,7 +335,7 @@ export function App() {
     loadAllLocalTracks().then((loaded) => {
       if (loaded.length === 0) return;
       for (const item of loaded) blobUrlsRef.current.push(item.objectUrl);
-      setLocalTracks(loaded.map((l) => l.track));
+      setLocalTracks(realTracks(loaded.map((l) => l.track)));
     });
 
     completeSpotifyPkceIfPresent()
@@ -334,16 +374,24 @@ export function App() {
   const cacheOnlineTrack = useCallback((track: Track) => {
     if (track.source !== 'online' && track.source !== 'archive') return;
     setSavedOnlineTracks((prev) =>
-      prev.some((t) => t.id === track.id) ? prev : [track, ...prev].slice(0, 120)
+      [track, ...prev.filter(t => t.id !== track.id)].slice(0, historyLimit)
     );
   }, []);
 
-  const pushRecent = useCallback((trackId: string) => {
-    setRecentIds((prev) => [trackId, ...prev.filter((id) => id !== trackId)].slice(0, 40));
-  }, []);
+  // 'playing' confirms decoding actually started. Pausing, seeking and
+  // buffering can fire the event again for the same queue selection.
+  const onPlaying = (event: React.SyntheticEvent<HTMLAudioElement>) => {
+    if (!currentTrack || event.currentTarget !== getActiveAudio() || event.currentTarget.paused) return;
+    setIsPlaying(true);
+    if (recordedProfile.current !== null) return;
+    recordedProfile.current = profile;
+    const entry: Listen = { trackId: currentTrack.id, playedAt: Date.now() };
+    if (currentTrack.source === 'online' || currentTrack.source === 'archive') entry.track = currentTrack;
+    setListens(prev => [entry, ...prev].slice(0, historyLimit));
+  };
 
   const saveCheckpoint = useCallback((track: Track, pos: number, dur: number) => {
-    if (!Number.isFinite(pos) || pos < 3) return;
+    if (recordedProfile.current !== profile || !Number.isFinite(pos) || pos < 3) return;
     setCheckpoints((prev) => ({
       ...prev,
       [track.id]: {
@@ -356,7 +404,7 @@ export function App() {
         sha256: track.sha256,
       },
     }));
-  }, []);
+  }, [profile, setCheckpoints]);
 
   // Ensure both audio elements stay mutually exclusive & synced
   useEffect(() => {
@@ -374,50 +422,43 @@ export function App() {
       audioEngineRef.current.apply(pipeline);
     }
 
-    if (activeSrcRef.current !== currentTrack.audioUrl) {
-      activeSrcRef.current = currentTrack.audioUrl;
-      publishInstanceRef.current = crypto.randomUUID();
-      crossfadeTriggeredForRef.current = null;
-      if (!currentTrack.audioUrl) return;
-      active.src = currentTrack.audioUrl;
+    // A queue replacement can select the same URL again. Reset the clock
+    // even then, but reuse the existing media buffer when possible.
+    const src = currentTrack.audioUrl;
+    const target = pendingSeekRef.current ?? 0;
+    pendingSeekRef.current = null;
+    recordedProfile.current = null;
+    publishInstanceRef.current = crypto.randomUUID();
+    crossfadeTriggeredForRef.current = null;
+    silentSinceRef.current = null;
+    if (activeSrcRef.current !== src || active.error || !active.getAttribute('src')) {
+      activeSrcRef.current = src;
+      active.src = src;
       active.load();
-      setCurrentTime(pendingSeekRef.current ?? 0);
-      setLiveDuration(currentTrack.duration);
+    } else {
+      active.pause();
     }
-
-    const vol = isMuted ? 0 : Math.min(1, Math.max(0, volume / 100));
-    active.volume = vol;
+    setCurrentTime(target);
+    setLiveDuration(currentTrack.duration);
+    active.volume = isMuted ? 0 : Math.min(1, Math.max(0, volume / 100));
     active.muted = isMuted;
     active.playbackRate = playbackRate;
-
-    if (pendingSeekRef.current != null) {
-      const target = pendingSeekRef.current;
-      pendingSeekRef.current = null;
-      try {
-        active.currentTime = target;
-      } catch {
-        active.addEventListener(
-          'loadedmetadata',
-          () => {
-            active.currentTime = target;
-          },
-          { once: true }
-        );
+    const seek = () => { active.currentTime = target; };
+    if (active.readyState > 0) seek();
+    else if (target > 0) active.addEventListener('loadedmetadata', seek, { once: true });
+    if (useLocal) audioEngineRef.current.resume();
+    let stale = false;
+    active.play().catch(error => {
+      if (!stale && error.name !== 'AbortError') {
+        setIsPlaying(false);
+        if (error.name === 'NotAllowedError') toast('Press Play to start listening.');
       }
-    }
-
-    if (pendingAutoplayRef.current || isPlaying) {
-      pendingAutoplayRef.current = false;
-      if (useLocal) audioEngineRef.current.resume();
-      active
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-          pushRecent(currentTrack.id);
-        })
-        .catch(() => setIsPlaying(false));
-    }
-  }, [currentTrack?.id, currentTrack?.audioUrl]);
+    });
+    return () => {
+      stale = true;
+      active.removeEventListener('loadedmetadata', seek);
+    };
+  }, [playRevision]);
 
   // Keep volume / mute / speed synced on both elements
   useEffect(() => {
@@ -435,7 +476,7 @@ export function App() {
     }
   }, [playbackRate]);
 
-  // Skip Silence watcher (DSP analyser, local/builtin tracks only)
+  // Skip Silence watcher (DSP analyser, local tracks only)
   useEffect(() => {
     if (!isPlaying || !pipeline.skipSilence || !activeIsLocal) {
       silentSinceRef.current = null;
@@ -468,6 +509,7 @@ export function App() {
       const rem = Math.max(0, Math.round((sleepDeadline - Date.now()) / 1000));
       setSleepRemainingSec(rem);
       if (rem <= 0) {
+        requestRef.current++;
         setSleepDeadline(null);
         setSleepRemainingSec(null);
         localAudioRef.current?.pause();
@@ -510,40 +552,55 @@ export function App() {
     [navigate, toast]
   );
 
+  const startSelection = useCallback(async (
+    list: Track[], index: number, startAtSec = 0, origin = '', replace = false,
+  ) => {
+    const request = ++requestRef.current;
+    const selected = list[index];
+    if (!selected) return;
+    const resolved = await resolveTrackIfNeeded(selected).catch(() => null);
+    if (request !== requestRef.current) return;
+    if (!resolved?.audioUrl) {
+      if (!selected.metadataOnly) toast('This track is unavailable. Choose another song.');
+      return;
+    }
+    const updated = list.slice();
+    updated[index] = resolved;
+    if (replace) {
+      originalOrder.current = updated;
+      if (origin) setShuffleActive(false);
+    }
+    pendingSeekRef.current = startAtSec;
+    setBackupQuery('');
+    setCollectionKey(origin);
+    setQueue(replace && !origin && shuffleActive ? shuffleUpcoming(updated, index) : updated);
+    setQueueIndex(index);
+    setIsPlaying(true);
+    setPlayRevision(n => n + 1);
+  }, [resolveTrackIfNeeded, shuffleActive, toast]);
+
   const handlePlayList = useCallback(
-    async (list: Track[], startIndex: number, startAtSec?: number) => {
-      const playable = list.filter((t) => !t.metadataOnly);
-      if (playable.length === 0) return;
-      const safeIndex = Math.max(0, Math.min(playable.length - 1, startIndex));
-      const resolved = await resolveTrackIfNeeded(playable[safeIndex]);
-      if (!resolved) return;
-
-      const updated = [...playable];
-      updated[safeIndex] = resolved;
-      cacheOnlineTrack(resolved);
-      pendingSeekRef.current = startAtSec ?? null;
-      pendingAutoplayRef.current = true;
-      setQueue(updated);
-      setQueueIndex(safeIndex);
-      setIsPlaying(true);
-      pushRecent(resolved.id);
-
-      const audio = isLocalDspEligible(resolved) ? localAudioRef.current : streamAudioRef.current;
-      if (activeSrcRef.current === resolved.audioUrl && audio) {
-        pendingAutoplayRef.current = false;
-        if (audio.error) audio.load();
-        audio.currentTime = startAtSec ?? 0;
-        if (isLocalDspEligible(resolved)) audioEngineRef.current.resume();
-        audio.play().catch(() => setIsPlaying(false));
+    (list: Track[], startIndex: number, startAtSec = 0, origin = '') => {
+      if (list[startIndex]?.metadataOnly) {
+        return startSelection(list, startIndex);
       }
-    },
-    [cacheOnlineTrack, pushRecent, resolveTrackIfNeeded]
+      const prepared = prepareQueue(list, startIndex);
+      if (!prepared) {
+        toast('No playable song at this position.');
+        return;
+      }
+      return startSelection(prepared.tracks, prepared.index, startAtSec, origin, true);
+    }, [startSelection, toast]
   );
+
+  const handleSelectQueue = useCallback((index: number) =>
+    startSelection(queue, index, 0, collectionKey), [startSelection, queue, collectionKey]);
 
   // Song Radio generator
   const generateSongRadio = useCallback(
     async (seed: Track, playImmediately: boolean) => {
       if (radioLoadingRef.current) return false;
+      const request = ++requestRef.current;
       radioLoadingRef.current = true;
       if (playImmediately) toast(`Building Song Radio from “${seed.title}”…`);
       try {
@@ -551,7 +608,17 @@ export function App() {
         excluded.add(seed.id);
         let candidates: Track[] = [];
 
-        if (seed.id.startsWith('audius:')) {
+        const saavnSeed = seed.id.startsWith('jiosaavn:');
+        if (saavnSeed) {
+          const id = encodeURIComponent(seed.id.slice('jiosaavn:'.length));
+          try {
+            const res = await fetch('/api/music/radio/' + id, { signal: AbortSignal.timeout(10000) });
+            if (res.ok) candidates = (await res.json() as Track[]).map(decodeTrack);
+          } catch { /* Try the artist catalog if radio is unavailable. */ }
+          if (!candidates.some(t => !excluded.has(t.id))) {
+            candidates = await searchJioSaavn(seed.artist.split(',')[0]).catch(() => []);
+          }
+        } else if (seed.id.startsWith('audius:')) {
           const audiusId = seed.id.slice('audius:'.length);
           candidates = await fetchAudiusRelated(audiusId, 12);
         }
@@ -567,7 +634,7 @@ export function App() {
           candidates = [...candidates, ...genreMatch.sort(() => Math.random() - 0.5)];
         }
 
-        if (candidates.length < 4) {
+        if (!saavnSeed && candidates.length < 4) {
           const remote = await searchAudiusTracks(
             seed.genre && seed.genre !== 'Local' ? seed.genre : seed.artist,
             10
@@ -575,37 +642,47 @@ export function App() {
           candidates = [...candidates, ...remote];
         }
 
-        const unique = candidates.filter((t) => !excluded.has(t.id) && !t.metadataOnly).slice(0, 10);
+        if (request !== requestRef.current) return false;
+        const titles = new Set([seed.title.trim().toLowerCase()]);
+        const unique = candidates.filter(t => {
+          const title = t.title.trim().toLowerCase();
+          if (excluded.has(t.id) || !canPlay(t) || titles.has(title)) return false;
+          titles.add(title);
+          excluded.add(t.id);
+          return true;
+        }).slice(0, 10);
         if (unique.length === 0) {
           if (playImmediately) toast('No related tracks found for Song Radio.');
           return false;
         }
-        unique.forEach(cacheOnlineTrack);
         if (playImmediately) {
           await handlePlayList([seed, ...unique], 0);
           toast(`Song Radio started · ${unique.length} up next`);
         } else {
-          setQueue((prev) => [...prev, ...unique]);
+          await startSelection([...queue, ...unique], queue.length);
           toast(`Song Radio added ${unique.length} tracks to queue`);
         }
         return true;
+      } catch {
+        if (request === requestRef.current) toast('Song Radio is unavailable.');
+        return false;
       } finally {
         radioLoadingRef.current = false;
       }
     },
-    [queue, tracks, cacheOnlineTrack, handlePlayList, toast]
+    [queue, tracks, startSelection, handlePlayList, toast]
   );
 
   const handlePlayPlaylist = useCallback(
     (pl: Playlist, shuffle = false) => {
       const byId = new Map(tracks.map((t) => [t.id, t]));
-      const items = pl.trackIds.map((id) => byId.get(id)).filter((t): t is Track => Boolean(t));
+      const items = pl.trackIds.map((id) => byId.get(id)).filter((t): t is Track => !!t && canPlay(t));
       if (items.length === 0) {
         toast(`“${pl.name}” has no playable songs yet.`);
         return;
       }
-      const nextList = shuffle ? [...items].sort(() => Math.random() - 0.5) : items;
-      handlePlayList(nextList, 0);
+      const nextList = shuffle ? shuffleUpcoming(items, -1) : items;
+      handlePlayList(nextList, 0, 0, 'local:' + pl.id);
     },
     [tracks, handlePlayList, toast]
   );
@@ -613,111 +690,67 @@ export function App() {
   const handlePlayPause = useCallback(() => {
     const audio = getActiveAudio();
     if (!audio || !currentTrack) return;
-    if (audio.error) audio.load();
+    const request = ++requestRef.current;
     if (isPlaying) {
       audio.pause();
       setIsPlaying(false);
       saveCheckpoint(currentTrack, audio.currentTime, audio.duration);
-    } else {
-      if (isLocalDspEligible(currentTrack)) audioEngineRef.current.resume();
-      audio
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-          pushRecent(currentTrack.id);
-        })
-        .catch(() => {
-          toast('Unable to play this audio source.');
-          setIsPlaying(false);
-        });
+      return;
     }
-  }, [currentTrack, getActiveAudio, isPlaying, pushRecent, saveCheckpoint, toast]);
+    if (audio.error) audio.load();
+    if (audio.ended) {
+      recordedProfile.current = null;
+      audio.currentTime = 0;
+    }
+    if (isLocalDspEligible(currentTrack)) audioEngineRef.current.resume();
+    setIsPlaying(true);
+    audio.play().catch(() => {
+      if (request !== requestRef.current) return;
+      toast('Unable to play this audio source.');
+      setIsPlaying(false);
+    });
+  }, [currentTrack, getActiveAudio, isPlaying, saveCheckpoint, toast]);
+
+  const handleShuffle = useCallback(() => {
+    requestRef.current++;
+    if (shuffleActive) {
+      setQueue(restoreUpcoming(queue, queueIndex, originalOrder.current));
+      originalOrder.current = [];
+    } else {
+      originalOrder.current = queue;
+      setQueue(shuffleUpcoming(queue, queueIndex));
+    }
+    setShuffleActive(!shuffleActive);
+  }, [queue, queueIndex, shuffleActive]);
 
   const handleNext = useCallback(
     async (auto = false) => {
-      if (queue.length === 0) return;
-      const curAudio = getActiveAudio();
-      if (auto && repeatMode === 'one' && curAudio) {
-        curAudio.currentTime = 0;
-        curAudio.play().catch(() => {});
-        return;
-      }
+      if (!currentTrack) return;
+      if (auto && repeatMode === 'one') return handleSelectQueue(queueIndex);
       let nextIdx = queueIndex + 1;
-      if (shuffleActive && queue.length > 1) {
-        do {
-          nextIdx = Math.floor(Math.random() * queue.length);
-        } while (nextIdx === queueIndex);
-      } else if (nextIdx >= queue.length) {
-        if (repeatMode === 'all' || !auto) {
-          nextIdx = 0;
-        } else if (pipeline.songRadioAutoplay && currentTrack) {
-          const added = await generateSongRadio(currentTrack, false);
-          if (added) {
-            pendingAutoplayRef.current = true;
-            setQueueIndex(queue.length);
-            setIsPlaying(true);
-          } else {
-            setIsPlaying(false);
-          }
-          return;
-        } else {
+      if (nextIdx >= queue.length) {
+        if (repeatMode === 'all' || !auto) nextIdx = 0;
+        else {
           setIsPlaying(false);
+          if (pipeline.songRadioAutoplay) await generateSongRadio(currentTrack, false);
           return;
         }
       }
-      const nextTrack = await resolveTrackIfNeeded(queue[nextIdx]);
-      if (!nextTrack) return;
-      cacheOnlineTrack(nextTrack);
-      pendingAutoplayRef.current = true;
-      setQueue((prev) => prev.map((t, i) => (i === nextIdx ? nextTrack : t)));
-      setQueueIndex(nextIdx);
-      setIsPlaying(true);
-      pushRecent(nextTrack.id);
-      const audio = isLocalDspEligible(nextTrack) ? localAudioRef.current : streamAudioRef.current;
-      if (activeSrcRef.current === nextTrack.audioUrl && audio) {
-        pendingAutoplayRef.current = false;
-        audio.currentTime = 0;
-        audio.play().catch(() => setIsPlaying(false));
-      }
+      return handleSelectQueue(nextIdx);
     },
-    [
-      queue,
-      queueIndex,
-      repeatMode,
-      shuffleActive,
-      pipeline.songRadioAutoplay,
-      currentTrack,
-      getActiveAudio,
-      resolveTrackIfNeeded,
-      cacheOnlineTrack,
-      pushRecent,
-      generateSongRadio,
-    ]
+    [queue.length, queueIndex, repeatMode, pipeline.songRadioAutoplay, currentTrack, generateSongRadio, handleSelectQueue]
   );
 
   const handlePrevious = useCallback(() => {
-    if (queue.length === 0) return;
+    if (!queue.length) return;
     const audio = getActiveAudio();
     if (audio && audio.currentTime > 3) {
       audio.currentTime = 0;
       setCurrentTime(0);
       return;
     }
-    const prevIdx = (queueIndex - 1 + queue.length) % queue.length;
-    pendingAutoplayRef.current = true;
-    setQueueIndex(prevIdx);
-    setIsPlaying(true);
-    const prevTrack = queue[prevIdx];
-    if (prevTrack) {
-      cacheOnlineTrack(prevTrack);
-      pushRecent(prevTrack.id);
-      if (activeSrcRef.current === prevTrack.audioUrl && audio) {
-        pendingAutoplayRef.current = false;
-        audio.currentTime = 0;
-        audio.play().catch(() => setIsPlaying(false));
-      }
-    }
-  }, [queue, queueIndex, getActiveAudio, cacheOnlineTrack, pushRecent]);
+    return handleSelectQueue((queueIndex - 1 + queue.length) % queue.length);
+  }, [queue.length, queueIndex, getActiveAudio, handleSelectQueue]);
 
   const handleSeek = useCallback(
     (time: number) => {
@@ -808,7 +841,7 @@ export function App() {
       }
 
       // Push current checkpoint if SHA-256 available
-      if (currentTrack?.sha256 && currentTime > 3) {
+      if (recordedProfile.current === profile && currentTrack?.sha256 && currentTime > 3) {
         await cloudApplyResume(cloudConfig, sess.accessToken, deviceId, {
           trackId: currentTrack.id,
           title: currentTrack.title,
@@ -832,6 +865,8 @@ export function App() {
     ensureFreshSession,
     deviceId,
     syncCursor,
+    profile,
+    setCheckpoints,
     tracks,
     currentTrack,
     currentTime,
@@ -912,67 +947,44 @@ export function App() {
     [cacheOnlineTrack, cloudConfig, cloudSession, deviceId, ensureFreshSession, toast]
   );
 
-  const handleAddToQueue = useCallback(
-    (track: Track) => {
-      if (track.metadataOnly) return;
-      cacheOnlineTrack(track);
-      setQueue((prev) => [...prev, track]);
-      toast(`Added “${track.title}” to queue`);
-    },
-    [cacheOnlineTrack, toast]
-  );
+  const handleQueueAll = useCallback((items: Track[], next = false) => {
+    const songs = items.filter(canPlay);
+    if (!songs.length) return;
+    if (!queue.length) {
+      void handlePlayList(songs, 0);
+      return;
+    }
+    requestRef.current++;
+    setQueue(prev => {
+      const copy = prev.slice();
+      copy.splice(next ? queueIndex + 1 : copy.length, 0, ...songs);
+      return copy;
+    });
+    toast(next ? 'Playing next: ' + songs[0].title :
+      songs.length === 1 ? 'Added to queue: ' + songs[0].title : 'Added ' + songs.length + ' songs to queue');
+  }, [queue.length, queueIndex, handlePlayList, toast]);
 
-  const handlePlayNext = useCallback(
-    (track: Track) => {
-      if (track.metadataOnly) return;
-      cacheOnlineTrack(track);
-      setQueue((prev) => {
-        const copy = [...prev];
-        copy.splice(queueIndex + 1, 0, track);
-        return copy;
-      });
-      toast(`“${track.title}” will play next`);
-    },
-    [cacheOnlineTrack, queueIndex, toast]
-  );
-
-  const handleSelectQueue = useCallback(
-    async (idx: number) => {
-      if (idx < 0 || idx >= queue.length) return;
-      const t = await resolveTrackIfNeeded(queue[idx]);
-      if (!t) return;
-      cacheOnlineTrack(t);
-      pendingAutoplayRef.current = true;
-      setQueue((prev) => prev.map((x, i) => (i === idx ? t : x)));
-      setQueueIndex(idx);
-      setIsPlaying(true);
-      pushRecent(t.id);
-    },
-    [queue, resolveTrackIfNeeded, cacheOnlineTrack, pushRecent]
-  );
+  const handleAddToQueue = useCallback((track: Track) => handleQueueAll([track]), [handleQueueAll]);
+  const handlePlayNext = useCallback((track: Track) => handleQueueAll([track], true), [handleQueueAll]);
 
   const handleMoveQueue = useCallback(
     (idx: number, delta: -1 | 1) => {
-      setQueue((prev) => {
-        const target = idx + delta;
-        if (target <= queueIndex || idx <= queueIndex || target >= prev.length) return prev;
-        const copy = [...prev];
-        const [moved] = copy.splice(idx, 1);
-        copy.splice(target, 0, moved);
-        return copy;
-      });
+      requestRef.current++;
+      setQueue(prev => moveUpcoming(prev, queueIndex, idx, delta));
     },
     [queueIndex]
   );
 
   const handleRemoveQueue = useCallback(
     (idx: number) => {
+      requestRef.current++;
       setQueue((prev) => (idx <= queueIndex || idx >= prev.length ? prev : prev.filter((_, i) => i !== idx)));
     },
     [queueIndex]
   );
 
   const handleClearUpcoming = useCallback(() => {
+    requestRef.current++;
     setQueue((prev) => prev.slice(0, queueIndex + 1));
     toast('Cleared upcoming queue');
   }, [queueIndex, toast]);
@@ -1105,7 +1117,7 @@ export function App() {
           artist,
           album: 'Imported',
           genre: 'Local',
-          cover: DEFAULT_COVER_POOL[i % DEFAULT_COVER_POOL.length],
+          cover: '/revolvix-planet.png',
           duration: 0,
           audioUrl: url,
           source: 'local',
@@ -1157,14 +1169,29 @@ export function App() {
             playlists: Playlist[];
             likedIds: string[];
             recentIds: string[];
+            listens: Listen[];
+            searchHistory: string[];
             savedOnlineTracks: Track[];
             lyricsById: Record<string, SavedLyrics>;
           }>;
-          if (Array.isArray(data.savedOnlineTracks)) setSavedOnlineTracks(data.savedOnlineTracks);
-          if (Array.isArray(data.playlists)) setPlaylists(data.playlists);
-          if (Array.isArray(data.likedIds)) setLikedIdsList(data.likedIds);
-          if (Array.isArray(data.recentIds)) setRecentIds(data.recentIds);
-          if (data.lyricsById && typeof data.lyricsById === 'object') setLyricsById(data.lyricsById);
+          if (Array.isArray(data.savedOnlineTracks)) setSavedOnlineTracks(realTracks(data.savedOnlineTracks));
+          if (Array.isArray(data.playlists)) setPlaylists(realPlaylists(data.playlists));
+          if (Array.isArray(data.likedIds)) setLikedIdsList(realIds(data.likedIds));
+          if (Array.isArray(data.listens)) {
+            setListens(data.listens.filter(entry =>
+              typeof entry?.trackId === 'string' && realIds([entry.trackId]).length &&
+              Number.isFinite(entry.playedAt) && entry.playedAt >= 0 && entry.playedAt <= 8640000000000000 &&
+              (!entry.track || (entry.track.id === entry.trackId && typeof entry.track.audioUrl === 'string' &&
+                ['online', 'archive'].includes(entry.track.source)))
+            ).slice(0, historyLimit));
+          } else if (Array.isArray(data.recentIds)) {
+            setListens(realIds(data.recentIds).map(trackId => ({ trackId, playedAt: 0 })));
+          }
+          if (Array.isArray(data.searchHistory)) {
+            setSearchHistory(data.searchHistory.filter(q => typeof q === 'string')
+              .reduceRight<string[]>((acc, q) => rememberSearch(acc, q), []));
+          }
+          if (data.lyricsById && typeof data.lyricsById === 'object') setLyricsById(realEntries(data.lyricsById));
           toast('Imported REVOLVIX JSON backup.');
         } catch {
           toast('Invalid JSON backup file.');
@@ -1199,7 +1226,7 @@ export function App() {
       toast(`Imported “${parsed.name}” (${matchedIds.length}/${parsed.entries.length} matched)`);
       navigate({ kind: 'playlist', id });
     },
-    [tracks, navigate, toast]
+    [tracks, navigate, toast, setListens, setSearchHistory]
   );
 
   // Spotify playlist import with auto-matching against Library -> Audius -> iTunes
@@ -1274,6 +1301,7 @@ export function App() {
       playlists,
       likedIds: likedIdsList,
       recentIds,
+      listens,
       checkpoints,
       searchHistory,
       savedOnlineTracks,
@@ -1295,29 +1323,13 @@ export function App() {
     playlists,
     likedIdsList,
     recentIds,
+    listens,
     checkpoints,
     searchHistory,
     savedOnlineTracks,
     lyricsById,
     toast,
   ]);
-
-  const handleResetDemoData = useCallback(() => {
-    setPlaylists(BUILTIN_PLAYLISTS);
-    setLikedIdsList(['rx-01', 'rx-04']);
-    setRecentIds(['rx-01', 'rx-02']);
-    setCheckpoints({});
-    setSearchHistory([]);
-    setSavedOnlineTracks([]);
-    setLyricsById({});
-    setQueue(BUILTIN_TRACKS);
-    setQueueIndex(0);
-    setCurrentTime(0);
-    setIsPlaying(false);
-    localAudioRef.current?.pause();
-    streamAudioRef.current?.pause();
-    toast('Reset library to default REVOLVIX catalog');
-  }, [toast]);
 
   // Shared audio event handlers (with AutoMix crossfade & checkpoint persistence)
   const onAudioTimeUpdate = (e: React.SyntheticEvent<HTMLAudioElement>) => {
@@ -1365,14 +1377,14 @@ export function App() {
       album: currentTrack.album,
       artwork: [{ src: currentTrack.cover, sizes: '400x400', type: 'image/jpeg' }],
     });
-    navigator.mediaSession.setActionHandler('play', () => handlePlayPause());
-    navigator.mediaSession.setActionHandler('pause', () => handlePlayPause());
+    navigator.mediaSession.setActionHandler('play', () => { if (!isPlaying) handlePlayPause(); });
+    navigator.mediaSession.setActionHandler('pause', () => { if (isPlaying) handlePlayPause(); });
     navigator.mediaSession.setActionHandler('previoustrack', () => handlePrevious());
     navigator.mediaSession.setActionHandler('nexttrack', () => handleNext(false));
     navigator.mediaSession.setActionHandler('seekto', (details) => {
       if (details.seekTime != null) handleSeek(details.seekTime);
     });
-  }, [currentTrack, handlePlayPause, handlePrevious, handleNext, handleSeek]);
+  }, [currentTrack, isPlaying, handlePlayPause, handlePrevious, handleNext, handleSeek]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -1453,20 +1465,24 @@ export function App() {
     theme === 'light' ? 'theme-light' : '',
     `tier-${uiTier}`,
     reduceMotion ? 'tier-reduce' : '',
+    blurLyrics ? 'rx-blur-lyrics' : '',
+    liveBackground ? 'rx-live' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
   return (
-    <div className={rootClasses} style={{ background: 'var(--rx-canvas)', color: 'var(--rx-text)' }}>
-      {/* Dual audio elements: DSP-connected for local/builtin, direct for external non-CORS streams */}
+    <div className={rootClasses} onErrorCapture={recoverArtwork} style={{ background: 'var(--rx-canvas)', color: 'var(--rx-text)' }}>
+      {/* Dual audio elements: DSP-connected for local, direct for external non-CORS streams */}
       <audio
         ref={localAudioRef}
         preload="metadata"
         onTimeUpdate={onAudioTimeUpdate}
         onLoadedMetadata={onAudioLoadedMetadata}
-        onEnded={() => handleNext(true)}
-        onError={() => {
+        onPlaying={onPlaying}
+        onEnded={e => { if (e.currentTarget === getActiveAudio() && crossfadeTriggeredForRef.current !== currentTrack?.id) handleNext(true); }}
+        onError={e => {
+          if (e.currentTarget !== getActiveAudio() || !e.currentTarget.error) return;
           setIsPlaying(false);
           if (currentTrack && activeIsLocal) toast(`Could not load “${currentTrack.title}”.`);
         }}
@@ -1476,7 +1492,8 @@ export function App() {
         preload="metadata"
         onTimeUpdate={onAudioTimeUpdate}
         onLoadedMetadata={onAudioLoadedMetadata}
-        onEnded={() => handleNext(true)}
+        onPlaying={onPlaying}
+        onEnded={e => { if (e.currentTarget === getActiveAudio() && crossfadeTriggeredForRef.current !== currentTrack?.id) handleNext(true); }}
         onError={event => {
           if (!currentTrack || activeIsLocal || !event.currentTarget.error) return;
           setIsPlaying(false);
@@ -1527,6 +1544,23 @@ export function App() {
           playlists={playlists}
           likedIds={likedIds}
           recentIds={recentIds}
+          listens={listens}
+          onRemoveListen={index => {
+            const id = listens[index].trackId;
+            const remaining = listens.filter((_, i) => i !== index);
+            setListens(remaining);
+            if (!remaining.some(entry => entry.trackId === id)) {
+              if (currentTrack?.id === id) recordedProfile.current = undefined;
+              setCheckpoints(prev => {
+                const copy = { ...prev };
+                delete copy[id];
+                return copy;
+              });
+            }
+          }}
+          collectionKey={collectionKey}
+          onTogglePlayback={handlePlayPause}
+          onQueueAll={handleQueueAll}
           checkpoints={checkpoints}
           searchHistory={searchHistory}
           searchQuery={searchQuery}
@@ -1537,6 +1571,10 @@ export function App() {
           theme={theme}
           uiTier={uiTier}
           reduceMotion={reduceMotion}
+          blurLyrics={blurLyrics}
+          liveBackground={liveBackground}
+          onToggleBlurLyrics={() => setBlurLyrics(v => !v)}
+          onToggleLiveBackground={() => setLiveBackground(v => !v)}
           pipeline={pipeline}
           serverConfig={serverConfig}
           serverVersion={serverVersion}
@@ -1555,7 +1593,7 @@ export function App() {
           onSearchQueryChange={setSearchQuery}
           onSearchScopeChange={setSearchScope}
           onCommitSearchHistory={(q) =>
-            setSearchHistory((prev) => [q, ...prev.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 12))
+            setSearchHistory(prev => rememberSearch(prev, q))
           }
           onRemoveSearchHistory={(q) => setSearchHistory((prev) => prev.filter((x) => x !== q))}
           onClearSearchHistory={() => setSearchHistory([])}
@@ -1572,7 +1610,9 @@ export function App() {
           onMovePlaylistTrack={handleMovePlaylistTrack}
           onRemovePlaylistTrack={handleRemovePlaylistTrack}
           onClearRecent={() => {
-            setRecentIds([]);
+            recordedProfile.current = undefined;
+            setListens([]);
+            setCheckpoints({});
             toast('Cleared listening history');
           }}
           onImportAudio={() => fileInputRef.current?.click()}
@@ -1583,7 +1623,6 @@ export function App() {
           onToggleReduceMotion={() => setReduceMotion((v) => !v)}
           onOpenAudioPipeline={() => setPipelineModalOpen(true)}
           onExportLibrary={handleExportLibrary}
-          onResetDemoData={handleResetDemoData}
           onServerConnect={async (cfg, version) => {
             setServerConfig(cfg);
             setServerVersion(version);
@@ -1640,7 +1679,7 @@ export function App() {
         />
 
         {(queueOpen || lyricsOpen) && (
-          <div className="fixed inset-y-0 right-0 bottom-[90px] z-40 lg:static lg:h-full">
+          <div className="fixed top-0 right-0 bottom-[90px] z-40 max-w-full bg-[var(--rx-canvas)] lg:static lg:h-full lg:bg-transparent">
             {queueOpen ? (
               <QueueDrawer
                 queue={queue}
@@ -1689,7 +1728,7 @@ export function App() {
         onPlayPause={handlePlayPause}
         onNext={() => handleNext(false)}
         onPrevious={handlePrevious}
-        onShuffle={() => setShuffleActive((s) => !s)}
+        onShuffle={handleShuffle}
         onRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
         onSeek={handleSeek}
         onVolumeChange={(v) => {
@@ -1741,7 +1780,7 @@ export function App() {
           onPlayPause={handlePlayPause}
           onNext={() => handleNext(false)}
           onPrevious={handlePrevious}
-          onShuffle={() => setShuffleActive((s) => !s)}
+          onShuffle={handleShuffle}
           onRepeat={() => setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))}
           onSeek={handleSeek}
           onToggleLike={() => handleToggleLike(currentTrack)}

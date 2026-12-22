@@ -135,7 +135,7 @@ function mapSong(cfg: OpenSubsonicConfig, s: SubsonicSong): Track | null {
   if (!s.id || !s.title) return null;
   const coverUrl = s.coverArt
     ? `${cfg.origin}/rest/getCoverArt.view?${buildParams(cfg, { id: s.coverArt, size: '400' }).toString()}`
-    : '/media/north-relay.jpg';
+    : '/revolvix-planet.png';
   const streamUrl = `${cfg.origin}/rest/stream.view?${buildParams(cfg, { id: s.id }).toString()}`;
   const fmt = (s.suffix || 'STREAM').toUpperCase();
   return {
@@ -221,7 +221,7 @@ export async function fetchOpenSubsonicPlaylists(
         id: `subsonic-pl:${pl.id}`,
         name: pl.name,
         description: pl.comment || 'Synced from OpenSubsonic server',
-        cover: ids.length > 0 ? tracksById.get(ids[0])?.cover : '/media/north-relay.jpg',
+        cover: ids.length > 0 ? tracksById.get(ids[0])?.cover : '/revolvix-planet.png',
         trackIds: ids,
         createdAt: Date.now(),
         source: 'server',

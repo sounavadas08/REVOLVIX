@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mapSongs, musicApi, videoChoices } from './music.mjs';
+import { mapHome, mapSongs, musicApi, videoChoices } from './music.mjs';
 import { trackLink } from './soundcloud.mjs';
 
 const song = {
@@ -81,4 +81,90 @@ test('SoundCloud rejects cross-site requests before starting scdl', async t => {
     headers: { Origin: 'https://example.org', 'Content-Type': 'application/json' },
     body: JSON.stringify({ url: 'https://soundcloud.com/artist/song' }) });
   assert.equal(result.status, 403);
+});
+
+test('launch shelves keep provider order and reject invalid or restricted entries', () => {
+  const track = { ...song, perma_url: 'https://www.jiosaavn.com/song/example/1' };
+  const album = { ...track, type: 'album', id: '12' };
+  const chart = { ...album, type: 'playlist' };
+  const rows = mapHome({
+    new_trending: [track, track, { ...track, id: 'x', more_info: {} }],
+    charts: [chart, { ...chart, id: '../12' }], new_albums: [album],
+    top_playlists: Array.from({ length: 20 }, (_, i) => ({ ...chart, id: String(i) })),
+  });
+  assert.deepEqual(rows.map(s => s.title), ['Trending Now', 'Top Charts', 'New Releases', 'Editorial Playlists']);
+  assert.deepEqual(rows.map(s => s.items.length), [1, 1, 1, 12]);
+  assert.equal(rows[0].items[0].track.audioUrl, '/api/music/stream/s-123');
+  assert.equal(rows[1].items[0].track, undefined);
+  assert.ok(!JSON.stringify(rows).includes('opaque'));
+});
+
+test('radio uses the seed song to request a station and filters unavailable songs', async t => {
+  const base = await withApi(t);
+  t.mock.method(globalThis, 'fetch', async input => {
+    const args = new URL(input).searchParams;
+    if (args.get('__call') === 'webradio.createEntityStation') {
+      assert.equal(args.get('pid'), 's-100');
+      return Response.json({ stationid: 'test' });
+    }
+    assert.equal(args.get('stationid'), 'test');
+    return Response.json({ 1: { song }, 2: { song: { ...song, more_info: {} } } });
+  });
+  const rows = await request(base + '/radio/s-100').then(r => r.json());
+  assert.deepEqual(rows.map(t => t.id), ['jiosaavn:s-123']);
+});
+
+test('album and playlist requests verify identity and return playable songs', async t => {
+  const base = await withApi(t);
+  t.mock.method(globalThis, 'fetch', async input => {
+    const args = new URL(input).searchParams;
+    const id = args.get('__call') === 'playlist.getDetails' ? args.get('listid') : args.get('albumid');
+    return Response.json({ id: id === '123' ? id : 'other', list: [song, { ...song, more_info: {} }, { ...song, id: 's-2' }] });
+  });
+  for (const kind of ['album', 'playlist']) {
+    const rows = await request(base + '/' + kind + '/123').then(r => r.json());
+    assert.deepEqual(rows.map(t => t.id), ['jiosaavn:s-123', 'jiosaavn:s-2']);
+    assert.equal((await request(base + '/' + kind + '/456')).status, 404);
+  }
+});
+
+test('genre browsing filters artist matches and returns real playlists with large covers', async t => {
+  const base = await withApi(t);
+  const playlist = {
+    type: 'playlist', id: '42', title: 'Best of Rock', subtitle: '27 Songs',
+    image: 'https://c.saavncdn.com/editorial/rock_150x150.jpg',
+    perma_url: 'https://www.jiosaavn.com/featured/rock/123', more_info: song.more_info,
+  };
+  t.mock.method(globalThis, 'fetch', async input => {
+    const params = new URL(input).searchParams;
+    assert.equal(params.get('__call'), 'search.getPlaylistResults');
+    assert.equal(params.get('q'), 'rock');
+    return Response.json({ results: [playlist, playlist, null,
+      { ...playlist, id: '../12' }, { ...playlist, id: '44', type: 'album' },
+      { ...playlist, id: '45', title: 'Artist Hits - Rock King' },
+      { ...playlist, id: '46', perma_url: 'https://www.jiosaavn.com.example.org/track' },
+    ] });
+  });
+  const result = await request(base + '/playlists?q=%20rock%20&genre=1').then(r => r.json());
+  assert.deepEqual(result, [{ id: '42', kind: 'playlist', title: 'Best of Rock', subtitle: '27 Songs',
+    cover: 'https://c.saavncdn.com/editorial/rock_500x500.jpg' }]);
+  const general = await request(base + '/playlists?q=rock').then(r => r.json());
+  assert.deepEqual(general.map(item => item.id), ['42', '45']);
+  assert.equal((await request(base + '/playlists?q=%20')).status, 400);
+  assert.equal((await request(base + '/albums?q=' + 'a'.repeat(251))).status, 400);
+});
+
+test('album searches validate results and use safe artwork', async t => {
+  const base = await withApi(t);
+  const album = { id: '7', type: 'album', title: 'Record',
+    image: 'https://c.saavncdn.com/000/cover-150x150.jpg', perma_url: 'https://www.jiosaavn.com/album/record/1' };
+  t.mock.method(globalThis, 'fetch', async input => {
+    const params = new URL(input).searchParams;
+    assert.equal(params.get('__call'), 'search.getAlbumResults');
+    if (params.get('q') === 'broken') return Response.json({});
+    return Response.json({ results: [album, { ...album, id: '8', image: 'https://example.org/cover.jpg' }] });
+  });
+  const rows = await request(base + '/albums?q=record').then(r => r.json());
+  assert.deepEqual(rows.map(x => x.cover), ['https://c.saavncdn.com/000/cover-500x500.jpg', '/revolvix-planet.png']);
+  assert.equal((await request(base + '/albums?q=broken')).status, 502);
 });

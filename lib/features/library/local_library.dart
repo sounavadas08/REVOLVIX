@@ -382,6 +382,22 @@ class LocalLibrary {
     );
   }
 
+  // Swap adjacent positions without assuming deletion has closed every gap.
+  void movePlaylistTrack(String playlistId, int from, int to) {
+    if ((from - to).abs() != 1 || from < 0 || to < 0) return;
+    final rows = _db.select(
+      'SELECT position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position LIMIT 2 OFFSET ?',
+      [playlistId, from < to ? from : to],
+    );
+    if (rows.length != 2) return;
+    final a = rows.first['position'];
+    final b = rows.last['position'];
+    _db.execute(
+      'UPDATE playlist_tracks SET position = CASE position WHEN ? THEN ? ELSE ? END WHERE playlist_id = ? AND position IN (?,?)',
+      [a, b, a, playlistId, a, b],
+    );
+  }
+
   void removeTrackFromPlaylist(String playlistId, String trackId) {
     _db.execute(
       'DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?',

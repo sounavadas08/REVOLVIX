@@ -1,5 +1,11 @@
 # Project state
 
+23 December 2026. [Web search verification](phases/07-providers/08-WEB-SEARCH.md) covers predictions, request reuse and removal of iTunes previews from Search. All nine web tests and the production web build passed.
+
+23 December 2026. [Web playback verification](phases/07-providers/07-WEB-PLAYBACK.md) covers JioSaavn metadata, full-track streaming and seeking, the YouTube picker and local SoundCloud fallback. The web build and five provider tests passed. Third-party embedding and original downloads depend on the provider.
+
+23 December 2026. [Windows web UI port](phases/04-ui-foundation/07-WINDOWS-UI.md) uses the Antigravity web layouts in the native Flutter shell. All 65 tests passed and the personal Windows installer was rebuilt and verified. The Android package is unchanged.
+
 22 December 2026. [Public Liquid Glass release](phases/04-ui-foundation/04-GLASS-VERIFICATION.md#public-development-release) pairs the Android debug APK and Windows x64 installer from 60f8d88. Personal Spotify import is disabled in both GitHub downloads.
 
 22 December 2026. [Windows installer refresh](phases/04-ui-foundation/04-GLASS-VERIFICATION.md#windows-installer-refresh) includes Antigravity's Liquid Glass changes and the planet logo. Verified the personal installer in .final and refreshed checksums. Android package unchanged.

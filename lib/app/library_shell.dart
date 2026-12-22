@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' as ui;
 
+import 'package:just_audio/just_audio.dart' show LoopMode;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -35,6 +36,11 @@ import '../features/providers/jiosaavn_metadata_provider.dart';
 import '../features/providers/opensubsonic_provider.dart';
 import '../features/providers/provider_contracts.dart';
 import '../features/providers/recording_matcher.dart';
+
+import 'desktop_playlist.dart';
+import 'windows_equalizer.dart';
+
+part 'windows_shell.dart';
 
 enum _HomeFilter { all, energize, podcasts, liked, recent, playlists }
 
@@ -89,6 +95,15 @@ class _LibraryShellState extends State<LibraryShell> {
   bool _notificationsSeen = false;
   bool _previewSignedIn = true;
   final _libraryVersion = ValueNotifier<int>(0);
+  final _back = <_DesktopLocation>[];
+  final _forward = <_DesktopLocation>[];
+  _DesktopShelf? _shelf;
+  int _libraryTab = 0;
+  int _genreIndex = 0;
+  _DesktopPanel? _panel;
+  double _previousVolume = 1;
+  bool get _desktop => Platform.isWindows && !_mobile;
+  void _updateDesktop(VoidCallback action) => setState(action);
   _Page _page = _Page.home;
   int _tabDirection = 1;
   SearchScope _searchScope = SearchScope.all;
@@ -189,6 +204,9 @@ class _LibraryShellState extends State<LibraryShell> {
       _historyCovers.clear();
       _requestedCovers.clear();
       _searchOwner = _sync?.owner;
+      _back.clear();
+      _forward.clear();
+      _panel = null;
       _searchDebounce?.cancel();
       _search.clear();
       _searchScope = SearchScope.all;
@@ -229,6 +247,15 @@ class _LibraryShellState extends State<LibraryShell> {
     final focus = FocusManager.instance.primaryFocus?.context;
     final editing =
         focus?.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (_playerOpen &&
+        !editing &&
+        event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyF &&
+        !keys.isControlPressed) {
+      Navigator.of(context).maybePop();
+      return KeyEventResult.handled;
+    }
+    if (!editing && _handleWindowsKey(event)) return KeyEventResult.handled;
     if (const SingleActivator(LogicalKeyboardKey.space).accepts(event, keys) &&
         !editing &&
         playback.hasTrack) {
@@ -305,6 +332,11 @@ class _LibraryShellState extends State<LibraryShell> {
   }
 
   void _navigate(_Page page) {
+    if (!_desktop) _shelf = null;
+    if (_desktop && (_shelf != null || page != _page)) {
+      _visit((page: page, tab: _libraryTab, shelf: null));
+      return;
+    }
     if (_page == page) {
       if (page == _Page.home) {
         setState(() => _homeFilter = _HomeFilter.all);
@@ -601,7 +633,7 @@ class _LibraryShellState extends State<LibraryShell> {
         ],
       ),
     );
-    if (MediaQuery.sizeOf(context).width >= 900) {
+    if (!_desktop && MediaQuery.sizeOf(context).width >= 900) {
       await showDialog<void>(
         context: context,
         animationStyle: reduced ? AnimationStyle.noAnimation : null,
@@ -676,6 +708,9 @@ class _LibraryShellState extends State<LibraryShell> {
                     builder: (context, constraints) {
                       final wide = constraints.maxWidth >= 780;
                       final gutter = wide ? 28.0 : 16.0;
+                      if (wide && Platform.isWindows) {
+                        return _windowsShell(constraints.maxWidth);
+                      }
                       if (wide) {
                         return Padding(
                           padding: EdgeInsets.fromLTRB(gutter, 23, gutter, 10),
@@ -1767,25 +1802,27 @@ class _LibraryShellState extends State<LibraryShell> {
         _jumpTile(
           title: 'Liked Songs',
           subtitle: 'Playlist',
-          artwork: const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xff4c28a7), Color(0xffa93b8c)],
-              ),
-            ),
-            child: SizedBox.square(
-              dimension: 54,
-              child: Center(
-                child: Icon(
-                  Icons.favorite_rounded,
-                  color: Colors.white,
-                  size: 22,
+          artwork: _desktop
+              ? _heartArt(64)
+              : const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xff4c28a7), Color(0xffa93b8c)],
+                    ),
+                  ),
+                  child: SizedBox.square(
+                    dimension: 54,
+                    child: Center(
+                      child: Icon(
+                        Icons.favorite_rounded,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
           onTap: () => _navigate(_Page.liked),
         ),
       );
@@ -1797,7 +1834,8 @@ class _LibraryShellState extends State<LibraryShell> {
       items.add(
         _jumpTile(
           title: playlist.name,
-          subtitle: '${playlist.trackCount} tracks',
+          subtitle:
+              '${playlist.trackCount} ${playlist.trackCount == 1 ? 'track' : 'tracks'}',
           artwork: TrackArtwork(size: 54, path: playlist.coverPath, radius: 0),
           onTap: () => _openShelf(
             playlist.name,
@@ -1850,14 +1888,28 @@ class _LibraryShellState extends State<LibraryShell> {
       );
     }
 
-    final columns = wide ? 3 : 2;
+    final columns = wide && MediaQuery.sizeOf(context).width >= 1280 ? 3 : 2;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SectionHeader(
-          'Jump back in',
-          subtitle: 'Recent plays & your playlists',
-        ),
+        if (_desktop)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              'Jump back in',
+              style: TextStyle(
+                color: _muted,
+                fontWeight: FontWeight.w600,
+                fontSize: 12,
+                letterSpacing: 1.4,
+              ),
+            ),
+          )
+        else
+          const SectionHeader(
+            'Jump back in',
+            subtitle: 'Recent plays & your playlists',
+          ),
         LayoutBuilder(
           builder: (context, constraints) {
             const spacing = 10.0;
@@ -1886,7 +1938,11 @@ class _LibraryShellState extends State<LibraryShell> {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Material(
-      color: dark ? const Color(0xff1c1f26) : scheme.surfaceContainerHigh,
+      color: _desktop
+          ? _card
+          : dark
+          ? const Color(0xff1c1f26)
+          : scheme.surfaceContainerHigh,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
@@ -1898,10 +1954,10 @@ class _LibraryShellState extends State<LibraryShell> {
       child: InkWell(
         onTap: onTap,
         child: SizedBox(
-          height: 54,
+          height: _desktop ? 64 : 54,
           child: Row(
             children: [
-              SizedBox.square(dimension: 54, child: artwork),
+              SizedBox.square(dimension: _desktop ? 64 : 54, child: artwork),
               const SizedBox(width: 10),
               Expanded(
                 child: Padding(
@@ -2291,6 +2347,14 @@ class _LibraryShellState extends State<LibraryShell> {
     List<LocalTrack> initialTracks, {
     String? playlistId,
   }) {
+    if (_desktop) {
+      _visit((
+        page: _Page.library,
+        tab: _libraryTab,
+        shelf: (name: name, tracks: initialTracks, id: playlistId),
+      ));
+      return;
+    }
     final collectionId =
         'local:${playlistId ?? '$name:${initialTracks.map((t) => t.id).join()}'}';
     FocusManager.instance.primaryFocus?.unfocus();
@@ -3172,64 +3236,70 @@ class _LibraryShellState extends State<LibraryShell> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: LiquidGlassContainer(
-                effects: _effects,
-                radius: MusicTheme.panel,
-                strength: .6,
-                child: TextField(
-                  controller: _search,
-                  focusNode: _searchFocus,
-                  textInputAction: TextInputAction.search,
-                  onChanged: _onSearchChanged,
-                  onSubmitted: (_) => _runOnlineSearchNow(),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: _searchFocus.hasFocus
-                        ? 'Search Music…'
-                        : 'Search Music, Artists, Albums…',
-                    hintStyle: MusicTheme.caption(context),
-                    border: InputBorder.none,
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    suffixIcon: query.isNotEmpty
-                        ? IconButton(
-                            tooltip: 'Clear search',
-                            icon: const Icon(Icons.close_rounded),
-                            onPressed: _clearSearch,
-                          )
-                        : Platform.isAndroid
-                        ? IconButton.filledTonal(
-                            style: IconButton.styleFrom(
-                              backgroundColor: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withValues(alpha: .14),
-                              foregroundColor: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface,
-                            ),
-                            tooltip: 'Voice input',
-                            onPressed: _recognizeVoice,
-                            icon: const Icon(Icons.mic_none_rounded, size: 19),
-                          )
-                        : null,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 15),
+        if (_desktop)
+          _desktopTitle('Search')
+        else
+          Row(
+            children: [
+              Expanded(
+                child: LiquidGlassContainer(
+                  effects: _effects,
+                  radius: MusicTheme.panel,
+                  strength: .6,
+                  child: TextField(
+                    controller: _search,
+                    focusNode: _searchFocus,
+                    textInputAction: TextInputAction.search,
+                    onChanged: _onSearchChanged,
+                    onSubmitted: (_) => _runOnlineSearchNow(),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: _searchFocus.hasFocus
+                          ? 'Search Music…'
+                          : 'Search Music, Artists, Albums…',
+                      hintStyle: MusicTheme.caption(context),
+                      border: InputBorder.none,
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: query.isNotEmpty
+                          ? IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: _clearSearch,
+                            )
+                          : Platform.isAndroid
+                          ? IconButton.filledTonal(
+                              style: IconButton.styleFrom(
+                                backgroundColor: Theme.of(context)
+                                    .colorScheme
+                                    .onSurface
+                                    .withValues(alpha: .14),
+                                foregroundColor: Theme.of(context)
+                                    .colorScheme
+                                    .onSurface,
+                              ),
+                              tooltip: 'Voice input',
+                              onPressed: _recognizeVoice,
+                              icon: const Icon(
+                                Icons.mic_none_rounded,
+                                size: 19,
+                              ),
+                            )
+                          : null,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 15),
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (_searchFocus.hasFocus)
-              TextButton(
-                onPressed: () {
-                  _clearSearch();
-                  _searchFocus.unfocus();
-                },
-                child: const Text('Cancel'),
-              ),
-          ],
-        ),
+              if (_searchFocus.hasFocus)
+                TextButton(
+                  onPressed: () {
+                    _clearSearch();
+                    _searchFocus.unfocus();
+                  },
+                  child: const Text('Cancel'),
+                ),
+            ],
+          ),
         const SizedBox(height: 10),
         if (_searchFocus.hasFocus || query.isNotEmpty || wide)
           SingleChildScrollView(
@@ -3242,8 +3312,12 @@ class _LibraryShellState extends State<LibraryShell> {
                     child: ActionChip(
                       label: const Text('Your Playlists'),
                       onPressed: () {
-                        _homeFilter = _HomeFilter.playlists;
-                        _navigate(_Page.home);
+                        if (_desktop) {
+                          _openLibraryTab(0);
+                        } else {
+                          _homeFilter = _HomeFilter.playlists;
+                          _navigate(_Page.home);
+                        }
                       },
                     ),
                   ),
@@ -3352,7 +3426,7 @@ class _LibraryShellState extends State<LibraryShell> {
       final history = _recentSearches;
       return CustomScrollView(
         slivers: [
-          if (!widget.preview) _catalogShelves(wide),
+          if (!widget.preview && !_desktop) _catalogShelves(wide),
           if (history.isNotEmpty || _searchFocus.hasFocus) ...[
             SliverToBoxAdapter(
               child: SectionHeader(
@@ -3367,7 +3441,10 @@ class _LibraryShellState extends State<LibraryShell> {
               itemBuilder: (_, i) => _recentSearchRow(history[i], history),
             ),
           ],
-          if (!_searchFocus.hasFocus) ...[
+          if (_desktop) ...[
+            SliverToBoxAdapter(child: _moods('Browse categories')),
+            if (!widget.preview) _catalogShelves(wide),
+          ] else if (!_searchFocus.hasFocus) ...[
             const SliverToBoxAdapter(
               child: SectionHeader(
                 'Browse Categories',
@@ -3409,7 +3486,17 @@ class _LibraryShellState extends State<LibraryShell> {
       );
     }
     final playlists = _onlineSearch.playlists;
+    final matchingLists =
+        _desktop &&
+            (_searchScope == SearchScope.all ||
+                _searchScope == SearchScope.playlists ||
+                _searchScope == SearchScope.offline)
+        ? _cachedPlaylists
+              .where((p) => p.name.toLowerCase().contains(query.toLowerCase()))
+              .toList()
+        : const <LocalPlaylist>[];
     if (playlists.isEmpty &&
+        matchingLists.isEmpty &&
         offline.isEmpty &&
         cloud.isEmpty &&
         online.isEmpty &&
@@ -3432,6 +3519,21 @@ class _LibraryShellState extends State<LibraryShell> {
       slivers: [
         if (loadingLocal)
           const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        if (matchingLists.isNotEmpty) ...[
+          SliverToBoxAdapter(child: _heading('Your Playlists')),
+          SliverList.builder(
+            itemCount: matchingLists.length,
+            itemBuilder: (_, i) {
+              final list = matchingLists[i];
+              return ListTile(
+                leading: TrackArtwork(size: 42, path: list.coverPath),
+                title: _line(list.name, bold: true),
+                subtitle: _line('${list.trackCount} songs', small: true),
+                onTap: () => _openList(list),
+              );
+            },
+          ),
+        ],
         if (offline.isNotEmpty) ...[
           SliverToBoxAdapter(
             child: _section(
@@ -3439,10 +3541,13 @@ class _LibraryShellState extends State<LibraryShell> {
               subtitle: 'Songs on this device',
             ),
           ),
-          SliverList.builder(
-            itemCount: offline.length,
-            itemBuilder: (_, i) => _trackRow(offline, i),
-          ),
+          if (_desktop)
+            _songTable(offline)
+          else
+            SliverList.builder(
+              itemCount: offline.length,
+              itemBuilder: (_, i) => _trackRow(offline, i),
+            ),
         ],
         if (cloud.isNotEmpty) ...[
           SliverToBoxAdapter(
@@ -3847,6 +3952,7 @@ class _LibraryShellState extends State<LibraryShell> {
   Widget _settings(bool wide) => ListView(
     padding: EdgeInsets.only(bottom: wide ? 20 : 104),
     children: [
+      if (_desktop) ...[_desktopTitle('Settings'), _desktopPreferences()],
       ProfileCard(
         email: widget.account?.user?.email,
         preview: widget.preview && _previewSignedIn,
@@ -3987,7 +4093,7 @@ class _LibraryShellState extends State<LibraryShell> {
                 color: Theme.of(context).colorScheme.primary,
               ),
               title: Text(
-                'Appearance',
+                _desktop ? 'Color Theme' : 'Appearance',
                 style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
@@ -4030,7 +4136,7 @@ class _LibraryShellState extends State<LibraryShell> {
             ),
             if (_effects) ...[
               ListTile(
-                title: const Text('Glass quality'),
+                title: Text(_desktop ? 'Visual Quality Tier' : 'Glass quality'),
                 subtitle: Text(_glassQuality.summary),
                 trailing: DropdownButton<GlassQuality>(
                   value: _glassQuality,

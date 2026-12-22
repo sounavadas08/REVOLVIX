@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:revolvix/app/desktop_playlist.dart';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -264,12 +266,122 @@ class _EmptySync extends Fake implements LibrarySync {
   @override
   List<CloudResume> get history => const [];
   @override
+  List<TrackMetadata> get favorites => const [];
+  @override
   void addListener(VoidCallback listener) {}
   @override
   void removeListener(VoidCallback listener) {}
 }
 
 void main() {
+  testWidgets(
+    'Windows shell keeps playback across library, search and panels',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1366, 820);
+      addTearDown(tester.view.reset);
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('revolvix-desktop-'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      final library = (await tester.runAsync(() => LocalLibrary.open(root)))!;
+      addTearDown(library.close);
+      await tester.runAsync(() async {
+        final file = File('${root.path}/Night Drive.wav');
+        await file.writeAsBytes(testWave());
+        await library.importFiles([XFile(file.path)]);
+      });
+      final track = library.tracks().single;
+      final list = library.createPlaylist('Road Songs');
+      library.addTrackToPlaylist(list.id, track.id);
+      final parsed = parseDesktopPlaylist(
+        'List.m3u8',
+        '#EXTM3U\n#PLAYLIST:Travel\nNight Drive.wav\nmissing.wav',
+        library.tracks(),
+      );
+      expect(parsed.name, 'Travel');
+      expect(parsed.tracks.single.id, track.id);
+      expect(parsed.skipped, 1);
+      expect(
+        parseDesktopPlaylist(
+          'List.json',
+          '{"trackIds":["${track.id}"]}',
+          library.tracks(),
+        ).tracks.single.id,
+        track.id,
+      );
+      final playback = PlaybackController(library, player: _FakeAudioPlayer());
+      addTearDown(playback.dispose);
+      final search = OnlineSearchController(jiosaavn: _PlaylistProvider());
+      addTearDown(search.dispose);
+      Future<void> frame() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pump();
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: revolvixTheme(Brightness.dark),
+          home: LibraryShell(
+            library: library,
+            playback: playback,
+            search: search,
+          ),
+        ),
+      );
+      await frame();
+      expect(find.text('Made For You'), findsOneWidget);
+      Future<void> tap(Finder f) async {
+        await tester.tap(f.first);
+        await frame();
+      }
+
+      await tap(find.text('EQ'));
+      await tap(find.text('Vocal'));
+      await tap(find.text('Save preset'));
+      expect(library.setting('desktop-eq-profile'), '[-2,1,5,4,1,0]');
+      await tap(find.text('Your Library'));
+      await tap(find.text('Songs (1)'));
+      await tap(find.text('Night Drive'));
+      for (var i = 0; i < 20 && playback.busy; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await frame();
+      expect(playback.activeId, track.id);
+      await tap(find.byTooltip('Playback queue'));
+      expect(find.text('Queue'), findsOneWidget);
+
+      await tap(find.byTooltip('Close panel'));
+      await tap(find.byTooltip('Expand Now Playing'));
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      await tap(find.byTooltip('Close Now Playing'));
+      await tap(find.text('Search'));
+      expect(find.byType(TextField), findsOneWidget);
+      await tap(find.byTooltip('Back'));
+      expect(find.text('Songs (1)'), findsOneWidget);
+      await tap(find.byTooltip('Forward'));
+      expect(find.text('Browse categories'), findsOneWidget);
+      await tap(find.text('Road Songs'));
+      expect(find.byTooltip('Rename playlist'), findsOneWidget);
+      await tap(find.text('Settings'));
+      expect(find.text('Keyboard Shortcuts'), findsOneWidget);
+      tester.view.physicalSize = const Size(780, 590);
+      await frame();
+      await tap(find.byTooltip('Audio controls'));
+      expect(find.text('Sleep timer'), findsOneWidget);
+      await tap(find.byTooltip('Close panel'));
+      await tap(find.text('Liked Songs'));
+      await tap(find.text('Home'));
+      expect(playback.activeId, track.id);
+      expect(tester.takeException(), isNull);
+    },
+    skip: !Platform.isWindows,
+  );
+
   testWidgets('Jump back in keeps guest plays out of empty account history', (
     tester,
   ) async {

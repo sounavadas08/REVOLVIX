@@ -30,7 +30,16 @@ ThemeData revolvixTheme(Brightness brightness) {
         onSurfaceVariant: dark ? mutedColor : const Color(0xff605c56),
         surfaceContainerHigh: dark ? MusicTheme.card : const Color(0xfff0e8d4),
       );
+  final baseText = (dark ? Typography.material2021().white : Typography.material2021().black)
+      .apply(
+        fontFamily: 'Roboto',
+        bodyColor: scheme.onSurface,
+        displayColor: scheme.onSurface,
+      );
   return ThemeData(
+    fontFamily: 'Roboto',
+    textTheme: baseText,
+    primaryTextTheme: baseText,
     colorScheme: scheme,
     scaffoldBackgroundColor: scheme.surface,
     pageTransitionsTheme: PageTransitionsTheme(

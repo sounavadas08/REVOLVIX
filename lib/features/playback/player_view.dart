@@ -402,7 +402,7 @@ class _PlayerViewState extends State<PlayerScreen> {
 
       isScrollControlled: true,
       builder: (_) => SingleChildScrollView(
-        child: _AudioControlsSheet(playback: widget.playback),
+        child: AudioControlsSheet(playback: widget.playback),
       ),
     );
   }
@@ -637,7 +637,7 @@ class _PlayerViewState extends State<PlayerScreen> {
               final playerHeight =
                   constraints.maxHeight - (widget.bottomDock == null ? 0 : 74);
               final artSize = wide
-                  ? 285.0
+                  ? (constraints.maxHeight * .45).clamp(220.0, 380.0)
                   : (constraints.maxWidth - 44)
                         .clamp(150.0, (playerHeight - 405).clamp(150.0, 420.0))
                         .toDouble();
@@ -1163,8 +1163,8 @@ class _InlineSecondaryControls extends StatelessWidget {
   );
 }
 
-class _AudioControlsSheet extends StatelessWidget {
-  const _AudioControlsSheet({required this.playback});
+class AudioControlsSheet extends StatelessWidget {
+  const AudioControlsSheet({super.key, required this.playback});
 
   final PlaybackController playback;
 

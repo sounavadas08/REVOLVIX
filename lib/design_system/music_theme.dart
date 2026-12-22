@@ -15,12 +15,18 @@ abstract final class MusicTheme {
   static const motion = Duration(milliseconds: 280);
 
   static const heading = TextStyle(
+    fontFamily: 'Roboto',
     fontSize: 23,
     fontWeight: FontWeight.w800,
     letterSpacing: -.65,
   );
-  static const title = TextStyle(fontSize: 15, fontWeight: FontWeight.w600);
+  static const title = TextStyle(
+    fontFamily: 'Roboto',
+    fontSize: 15,
+    fontWeight: FontWeight.w600,
+  );
   static TextStyle caption(BuildContext context) => TextStyle(
+    fontFamily: 'Roboto',
     fontSize: 13,
     color: Theme.of(context).colorScheme.onSurfaceVariant,
   );

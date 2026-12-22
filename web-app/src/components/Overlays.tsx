@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -530,6 +530,7 @@ export function LyricsPanel({
   const [draft, setDraft] = useState('');
   const [textSize, setTextSize] = useState<LyricTextSize>('md');
   const activeLineRef = useRef<HTMLButtonElement>(null);
+  const previousLyrics = useRef<SavedLyrics['synced']>();
   const importRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -555,16 +556,60 @@ export function LyricsPanel({
     ? synced.reduce((acc, line, i) => (line.time <= currentTime ? i : acc), -1)
     : -1;
 
-  useEffect(() => {
-    if (activeIdx >= 0 && activeLineRef.current) {
-      const line = activeLineRef.current;
-      const pane = line.closest<HTMLElement>('.rx-lyrics-scroll');
-      if (!pane) return;
-      const offset = line.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-      const still = line.closest('.tier-reduce, .tier-performance') || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      pane.scrollBy({ top: offset - (pane.clientHeight - line.clientHeight) / 2, behavior: still ? 'instant' : 'smooth' });
-    }
-  }, [activeIdx, textSize, track?.id, editing]);
+  useLayoutEffect(() => {
+    const line = activeLineRef.current;
+    const pane = line?.closest<HTMLElement>('.rx-lyrics-scroll');
+    const initial = previousLyrics.current !== synced;
+    previousLyrics.current = line ? synced : undefined;
+    if (!line || !pane || !synced) return;
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const still = initial || reduced.matches || pane.closest('.tier-reduce, .tier-performance');
+    const interval = (synced[activeIdx + 1]?.time - synced[activeIdx]?.time) * 1000;
+    const duration = Number.isFinite(interval) ? Math.min(560, interval * 0.8) : 560;
+    let frame = 0;
+    const stop = () => cancelAnimationFrame(frame);
+    const center = (animate: boolean) => {
+      stop();
+      // Measure the stationary button. Only the text inside it scales.
+      const rect = line.getBoundingClientRect();
+      const start = pane.scrollTop;
+      const delta = rect.top - pane.getBoundingClientRect().top + (rect.height - pane.clientHeight) / 2;
+      if (!animate || duration <= 0 || Math.abs(delta) < 1) {
+        pane.scrollTop = start + delta;
+        return;
+      }
+      const started = performance.now();
+      const step = (now: number) => {
+        const t = Math.max(0, Math.min(1, (now - started) / duration));
+        pane.scrollTop = start + delta * t * t * (3 - 2 * t);
+        if (t < 1) frame = requestAnimationFrame(step);
+      };
+      frame = requestAnimationFrame(step);
+    };
+
+    center(!still);
+    // Recenter after a resize or a font change, without animating the initial
+    // ResizeObserver notification or interrupting an in-progress line change.
+    let measured = false;
+    const observer = new ResizeObserver(() => {
+      if (measured) center(false);
+      measured = true;
+    });
+    observer.observe(pane);
+    observer.observe(line.parentElement!);
+    const settle = () => center(false);
+    reduced.addEventListener('change', settle);
+    pane.addEventListener('wheel', stop, { passive: true });
+    pane.addEventListener('pointerdown', stop);
+    return () => {
+      stop();
+      observer.disconnect();
+      reduced.removeEventListener('change', settle);
+      pane.removeEventListener('wheel', stop);
+      pane.removeEventListener('pointerdown', stop);
+    };
+  }, [activeIdx, textSize, synced, editing, loading]);
 
   const cycleSize = () => {
     const order: LyricTextSize[] = ['sm', 'md', 'lg', 'xl'];
@@ -712,25 +757,24 @@ export function LyricsPanel({
             Looking up lyrics on LRCLIB…
           </div>
         ) : synced && synced.length > 0 ? (
-          <div className="space-y-3">
+          <div className="rx-lyric-lines space-y-3" style={{
+            fontSize: fs.active,
+            '--lyric-scale': fs.normal / fs.active,
+          } as React.CSSProperties}>
             {synced.map((line, i) => {
               const isActive = i === activeIdx;
               return (
                 <button
                   key={`${line.time}-${i}`}
-                  ref={isActive ? activeLineRef : undefined}
+                  ref={i === Math.max(0, activeIdx) ? activeLineRef : undefined}
                   onClick={() => onSeek(line.time)}
                   aria-current={isActive ? 'true' : undefined}
-                  className="rx-lyric-line block w-full text-left transition-all cursor-pointer rounded-lg px-2 py-1"
+                  className="rx-lyric-line block w-full text-left cursor-pointer px-2 py-1"
                   style={{
                     '--line-blur': activeIdx < 0 ? '0px' : Math.min(3, Math.abs(i - activeIdx) * 0.75) + 'px',
-                    color: isActive ? 'var(--rx-accent)' : 'var(--rx-muted)',
-                    fontSize: isActive ? fs.active : fs.normal,
-                    fontWeight: isActive ? 700 : 500,
-                    background: isActive ? 'rgba(104, 220, 146, 0.08)' : 'transparent',
                   } as React.CSSProperties}
                 >
-                  {line.text}
+                  <span>{line.text}</span>
                 </button>
               );
             })}

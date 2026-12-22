@@ -1,5 +1,7 @@
 # Project state
 
+23 December 2026. [Web lyric scrolling](phases/07-providers/10-WEB-HISTORY-AND-PLAYLISTS.md#web-lyric-scrolling) uses plain white active text on a transparent background and smooths movement without rewrapping text. Verified both player views, rapid seeks, mobile resizing and reduced motion in Chrome. The production build and 18 web tests passed.
+
 23 December 2026. [Web history and playlists](phases/07-providers/10-WEB-HISTORY-AND-PLAYLISTS.md) covers listening and search history, 15 JioSaavn categories, playlist and album playback, queue controls, lyric blur and live backgrounds. All 18 tests, the production build and desktop and mobile Chrome checks passed.
 
 23 December 2026. [Windows lyrics and backgrounds](phases/04-ui-foundation/08-WINDOWS-LYRICS.md) covers synced lyric blur and moving artwork in the drawer and player. All 66 Flutter tests passed. Rebuilt and verified the personal Windows installer. Android is unchanged.

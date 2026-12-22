@@ -13,3 +13,11 @@ Search has 15 genre, language and mood choices. Category browsing requests JioSa
 - Live Chrome playback used an ordered 27-song Rock playlist and a six-song album. Stream requests returned HTTP 206. Checked row selection, pause and resume, next, previous, adding the whole playlist, moving, removing, clearing, seeking near the end, automatic Play next, shuffle order and replay from History.
 - Verified removal, clearing, reload and search replay. Browser fixtures covered separate guest and account search history, a shared song in two different playlists, and an unavailable stream excluded from listening history. The profile test used browser storage without signing into a live account.
 - Timed lyric fixtures verified zero blur on the current line and three pixels on a distant line in both the drawer and Now Playing. Checked moving artwork, reduced motion and both settings across a reload. Live lyric availability depends on the song and provider.
+
+## Web lyric scrolling
+
+23 December 2026. Removed the active lyric background in the drawer and full-screen player. Text scales inside a fixed-size row to preserve line breaks. A browser animation frame loop eases the lyric pane toward the current line over up to 560 ms, shortening the movement for quick cues. A new cue cancels a previous scroll. Manual wheel or pointer input interrupts the animation. Reduced motion and Performance mode center immediately.
+
+- On Windows 11 Pro x64 build 26300, Chrome 159.0.8154.113 played a live JioSaavn stream with timed English and Hindi test lines. Checked the drawer and full-screen views at 1280 × 820 and resized the player to 390 × 844.
+- Verified plain white active text (#fff) on a transparent row in both player views, stable wrapped line height and monotonic movement through 32 distinct scroll positions on the sampled two-line transition. The measured final center error was at most 0.5 CSS pixels across first and last lines, rapid seeks and player resizing. Reduced motion reached the target in one step.
+- The production web build and all 18 web tests passed. Flutter analysis repeated the existing avoid_print notice in the local fixture generator. Native code and packages were unchanged.

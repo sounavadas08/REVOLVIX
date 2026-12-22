@@ -297,13 +297,35 @@ input[type="range"].rx-slider::-moz-range-thumb {
   50% { transform: translate(0, 7%) scale(1.32); }
   75% { transform: translate(-8%, 0) scale(1.27); }
 }
+/* Allow the first and last lyrics to reach the center of either player. */
+.rx-lyrics-scroll {
+  container-type: size;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.rx-lyric-lines { padding-block: 50cqh; }
+.rx-lyric-line {
+  background: transparent;
+  color: var(--rx-muted);
+  font-weight: 650;
+  transition: color 320ms ease, filter 420ms ease;
+}
+.rx-lyric-line span {
+  display: block;
+  transform-origin: left center;
+  transform: scale(var(--lyric-scale));
+  transition: transform 500ms cubic-bezier(.22, .61, .36, 1);
+}
+.rx-lyric-line[aria-current] { color: #fff; }
+.rx-lyric-line[aria-current] span { transform: scale(1); }
 .rx-blur-lyrics .rx-lyric-line:not(:focus-visible):not(:hover) {
   filter: blur(var(--line-blur, 0px));
 }
+.tier-performance .rx-lyric-line, .tier-performance .rx-lyric-line span { transition: none; }
 .tier-reduce .rx-cover-wash img, .tier-performance .rx-cover-wash img { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .rx-cover-wash img { animation: none; }
-  .rx-lyric-line { transition: none; }
+  .rx-lyric-line, .rx-lyric-line span { transition: none; }
 }
 @media (forced-colors: active), (prefers-contrast: more) {
   .rx-cover-wash img { display: none; }

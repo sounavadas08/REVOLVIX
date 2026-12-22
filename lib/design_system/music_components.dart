@@ -558,7 +558,7 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
                     child: LiquidGlassContainer(
                       radius: radius,
                       effects: widget.effects && !performance,
-                      blurSigma: ultra ? 14 : 11,
+                      blurSigma: 12,
                       strength: 0,
                       opticalRim: glassEnabled,
                       borderColor: light
@@ -797,6 +797,214 @@ class _NavBarState extends State<NavBar> with TickerProviderStateMixin {
     _ripple.dispose();
     _bounce.dispose();
     super.dispose();
+  }
+}
+
+class LiquidGlassToggle extends StatefulWidget {
+  const LiquidGlassToggle({
+    super.key,
+    required this.value,
+    required this.label,
+    this.onChanged,
+  });
+
+  final bool value;
+  final String label;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  State<LiquidGlassToggle> createState() => _LiquidGlassToggleState();
+}
+
+class _LiquidGlassToggleState extends State<LiquidGlassToggle>
+    with SingleTickerProviderStateMixin {
+  bool _held = false;
+  double? _dragPos;
+  late final AnimationController _press = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+
+  @override
+  void dispose() {
+    _press.dispose();
+    super.dispose();
+  }
+
+  void _setHeld(bool held) {
+    if (_held == held) return;
+    _held = held;
+    final reduced =
+        MediaQuery.disableAnimationsOf(context) ||
+        GlassScope.qualityOf(context) == GlassQuality.performance;
+    if (reduced) {
+      _press.value = held ? 1 : 0;
+    } else if (held) {
+      _press.forward();
+    } else {
+      _press.reverse();
+    }
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onChanged != null;
+    final quality = GlassScope.qualityOf(context);
+    final ultra = quality == GlassQuality.ultra;
+    final performance = quality == GlassQuality.performance;
+    final reduced = MediaQuery.disableAnimationsOf(context) || performance;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final activeColor = Theme.of(context).colorScheme.primary;
+    const width = 56.0;
+    const height = 32.0;
+    const pad = 3.0;
+    final pos = (_dragPos ?? (widget.value ? 1.0 : 0.0)).clamp(0.0, 1.0);
+    final trackColor = Color.lerp(
+      dark ? const Color(0xff3a3c42) : const Color(0xffd2d4da),
+      activeColor,
+      pos,
+    )!;
+
+    return Semantics(
+      label: widget.label,
+      toggled: widget.value,
+      enabled: enabled,
+      child: Listener(
+        onPointerDown: enabled ? (_) => _setHeld(true) : null,
+        onPointerUp: enabled ? (_) => _setHeld(false) : null,
+        onPointerCancel: (_) => _setHeld(false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: enabled ? () => widget.onChanged?.call(!widget.value) : null,
+          onHorizontalDragStart: enabled
+              ? (_) {
+                  _setHeld(true);
+                  _dragPos = widget.value ? 1.0 : 0.0;
+                }
+              : null,
+          onHorizontalDragUpdate: enabled
+              ? (details) {
+                  setState(() {
+                    _dragPos = ((_dragPos ?? (widget.value ? 1.0 : 0.0)) +
+                            details.delta.dx / (width - height))
+                        .clamp(0.0, 1.0);
+                  });
+                }
+              : null,
+          onHorizontalDragEnd: enabled
+              ? (_) {
+                  final next = (_dragPos ?? (widget.value ? 1.0 : 0.0)) >= 0.5;
+                  _dragPos = null;
+                  _setHeld(false);
+                  if (next != widget.value) widget.onChanged?.call(next);
+                }
+              : null,
+          onHorizontalDragCancel: () {
+            _dragPos = null;
+            _setHeld(false);
+          },
+          child: Opacity(
+          opacity: enabled ? 1.0 : 0.5,
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: AnimatedBuilder(
+              animation: _press,
+              builder: (context, _) {
+                final press = ultra && !reduced ? _press.value : 0.0;
+                // WWDC25 Demo #5: solid white thumb stretches into a clear
+                // magnifying glass capsule picking up the green active track.
+                final thumbW = (height - pad * 2) + 8.0 + 10.0 * press;
+                final thumbH = (height - pad * 2) + 4.0 * press;
+                final maxX = width - pad - thumbW;
+                final left = pad + pos * (maxX - pad);
+                final glassThumb = press > 0.05;
+                final thumbColor = Color.lerp(
+                  Colors.white,
+                  Colors.white.withValues(alpha: 0.24),
+                  press,
+                )!;
+                final thumbRim = Color.lerp(
+                  const Color(0x00ffffff),
+                  const Color(0xd8ffffff),
+                  press,
+                )!;
+                final pickupTint = Color.alphaBlend(
+                  activeColor.withValues(alpha: 0.28 * pos * press),
+                  thumbColor,
+                );
+                final thumb = DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(thumbH / 2),
+                    color: glassThumb ? pickupTint : Colors.white,
+                    border: glassThumb
+                        ? Border.all(color: thumbRim, width: 1.0)
+                        : null,
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: 0.20 + 0.10 * press,
+                        ),
+                        blurRadius: 4 + 6 * press,
+                        offset: Offset(0, 1.5 + 1.5 * press),
+                      ),
+                    ],
+                  ),
+                );
+                return Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    AnimatedContainer(
+                      duration: reduced
+                          ? Duration.zero
+                          : const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      width: width,
+                      height: height,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(height / 2),
+                        color: trackColor,
+                        border: Border.all(
+                          color: Colors.white.withValues(
+                            alpha: dark ? 0.12 : 0.35,
+                          ),
+                          width: 0.8,
+                        ),
+                      ),
+                    ),
+                    AnimatedPositioned(
+                      duration: _dragPos != null || reduced
+                          ? Duration.zero
+                          : Duration(milliseconds: ultra ? 220 : 140),
+                      curve: ultra ? Curves.easeOutBack : Curves.easeOutCubic,
+                      left: left,
+                      top: (height - thumbH) / 2,
+                      width: thumbW,
+                      height: thumbH,
+                      child: glassThumb
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(thumbH / 2),
+                              child: GlassBackdrop(
+                                radius: thumbH / 2,
+                                strength: 0.85 * press,
+                                blur: 4.0 * press,
+                                dispersion: 0,
+                                child: thumb,
+                              ),
+                            )
+                          : thumb,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+        ),
+      ),
+    );
   }
 }
 

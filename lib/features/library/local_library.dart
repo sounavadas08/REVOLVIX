@@ -199,12 +199,16 @@ class LocalLibrary {
   }
 
   List<LocalTrack> tracks({String query = '', bool likedOnly = false}) {
-    final trimmed = query.trim();
     final rows = _db.select(
       'SELECT * FROM tracks WHERE liked >= ? ORDER BY added_at DESC, title COLLATE NOCASE',
       [likedOnly ? 1 : 0],
     );
     final all = rows.map(_readTrack).toList(growable: false);
+    return searchTracks(all, query);
+  }
+
+  static List<LocalTrack> searchTracks(List<LocalTrack> all, String query) {
+    final trimmed = query.trim();
     if (trimmed.isEmpty) return all;
 
     final words = trimmed.toLowerCase().split(RegExp(r'\s+'));
@@ -227,9 +231,9 @@ class LocalLibrary {
     return scored.map((entry) => entry.track).toList(growable: false);
   }
 
-  List<LocalAlbum> albums() {
+  List<LocalAlbum> albums([List<LocalTrack>? snapshot]) {
     final byKey = <String, List<LocalTrack>>{};
-    for (final track in tracks()) {
+    for (final track in snapshot ?? tracks()) {
       final albumName = track.album.trim();
       if (albumName.isEmpty) continue;
       final key = albumName.toLowerCase();
@@ -260,9 +264,9 @@ class LocalLibrary {
     return result;
   }
 
-  List<LocalArtist> artists() {
+  List<LocalArtist> artists([List<LocalTrack>? snapshot]) {
     final byKey = <String, List<LocalTrack>>{};
-    for (final track in tracks()) {
+    for (final track in snapshot ?? tracks()) {
       final artistName = track.artist.trim();
       if (artistName.isEmpty) continue;
       final key = artistName.toLowerCase();
@@ -282,9 +286,9 @@ class LocalLibrary {
     return result;
   }
 
-  Map<String, List<LocalTrack>> genres() {
+  Map<String, List<LocalTrack>> genres([List<LocalTrack>? snapshot]) {
     final byKey = <String, List<LocalTrack>>{};
-    for (final track in tracks()) {
+    for (final track in snapshot ?? tracks()) {
       final genre = (track.genre ?? '').trim();
       if (genre.isEmpty) continue;
       final key = genre.toLowerCase();

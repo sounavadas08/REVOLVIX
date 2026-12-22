@@ -125,7 +125,7 @@ class _GlassBackdropState extends State<GlassBackdrop> {
         final scale = MediaQuery.devicePixelRatioOf(context);
         final radius = widget.radius * scale;
         final depth = 12 * scale * widget.strength;
-        final dispersion = widget.dispersion ?? .115;
+        final dispersion = widget.dispersion ?? 0;
         if (radius != _lastRadius) {
           shader.setFloat(2, radius);
           _lastRadius = radius;
@@ -159,6 +159,10 @@ class _GlassBackdropState extends State<GlassBackdrop> {
         sigmaY: sigma,
         tileMode: TileMode.clamp,
       );
+    }
+    // Coalesce sibling frosted pills inside a BackdropGroup into one GPU readback.
+    if (_shader == null && BackdropGroup.of(context) != null) {
+      return BackdropFilter.grouped(filter: _frost!, child: content);
     }
     return BackdropFilter(filter: _frost!, child: content);
   }
@@ -199,14 +203,19 @@ class GlassRim extends CustomPainter {
       ).createShader(bounds);
     canvas.drawRRect(shape.deflate(paint.strokeWidth / 2), paint);
     if (ultra) {
+      // Clean thin inner contour shadow/highlight mimicking convex 3D glass thickness.
       paint
-        ..strokeWidth = .8
-        ..shader = const LinearGradient(
+        ..strokeWidth = .75
+        ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0x2049dfff), Color(0x00ffffff), Color(0x21ffc1ef)],
+          colors: [
+            Colors.white.withValues(alpha: light ? .26 : .14),
+            Colors.transparent,
+            Colors.white.withValues(alpha: light ? .16 : .08),
+          ],
         ).createShader(bounds);
-      canvas.drawRRect(shape.deflate(1.9), paint);
+      canvas.drawRRect(shape.deflate(1.7), paint);
     }
   }
 

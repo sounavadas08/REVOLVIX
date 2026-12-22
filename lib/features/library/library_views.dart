@@ -171,7 +171,7 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
   }
 
   Widget _albumsView() {
-    final albums = widget.library.albums();
+    final albums = widget.library.albums(widget.tracks);
     if (albums.isEmpty) {
       return Center(
         child: Padding(
@@ -239,7 +239,7 @@ class _LibraryBrowserViewState extends State<LibraryBrowserView> {
   }
 
   Widget _artistsView() {
-    final artists = widget.library.artists();
+    final artists = widget.library.artists(widget.tracks);
     if (artists.isEmpty) {
       return Center(
         child: Padding(

@@ -257,9 +257,9 @@ class LiquidGlassContainer extends StatelessWidget {
         boxShadow: applyBlur
             ? const [
                 BoxShadow(
-                  color: Color(0x4202040a),
-                  blurRadius: 18,
-                  offset: Offset(0, 7),
+                  color: Color(0x33000000),
+                  blurRadius: 12,
+                  offset: Offset(0, 5),
                 ),
               ]
             : null,
@@ -288,6 +288,8 @@ class LiquidGlassButton extends StatelessWidget {
     this.size = 44,
     this.effects = true,
     this.active = false,
+    this.liveBlur = true,
+    this.refract = false,
     this.tint = accentColor,
     this.padding = EdgeInsets.zero,
   });
@@ -298,64 +300,122 @@ class LiquidGlassButton extends StatelessWidget {
   final double size;
   final bool effects;
   final bool active;
+  final bool liveBlur;
+  final bool refract;
   final Color tint;
   final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     final light = Theme.of(context).brightness == Brightness.light;
+    final quality = GlassScope.qualityOf(context);
     final surfaceColors = light
         ? [
             Color.alphaBlend(
               Theme.of(context).colorScheme.primary
                   .withValues(alpha: active ? .19 : .06),
-              Theme.of(context).colorScheme.surface,
+              const Color(0xd8ffffff),
             ),
-            Theme.of(context).colorScheme.surfaceContainerHigh,
+            const Color(0xc8f0f2f6),
           ]
         : active
         ? [
             Color.alphaBlend(
               tint.withValues(alpha: .28),
-              const Color(0x88242e47),
+              const Color(0x6630343e),
             ),
-            const Color(0x99161d2e),
+            const Color(0x551b1e26),
           ]
-        : const [Color(0x52ffffff), Color(0x28ffffff)]
-              .map(
-                (overlay) => Color.alphaBlend(overlay, const Color(0x660f1420)),
-              )
-              .toList(growable: false);
+        : const [Color(0x32ffffff), Color(0x16ffffff)];
 
-    final ultra = GlassScope.of(context)?.quality == GlassQuality.ultra;
-    final button = LiquidGlassContainer(
-      radius: size / 2,
-      // Single blur pass + specular rim in balanced/performance avoids running
-      // 7+ simultaneous fragment shaders across Now Playing buttons.
-      strength: ultra ? .60 : 0,
-      opticalRim: true,
-      effects: effects,
-      blurSigma: 12,
-      tint: tint,
-      borderColor: active
-          ? tint.withValues(alpha: .55)
-          : const Color(0x3affffff),
-      surfaceColors: effects && active ? surfaceColors : null,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: onPressed,
-          customBorder: const CircleBorder(),
-          child: SizedBox.square(
-            dimension: size,
-            child: Padding(
-              padding: padding,
-              child: Center(child: icon),
+    final ultra = quality == GlassQuality.ultra;
+    final performance = quality == GlassQuality.performance;
+    final useRim = effects && !performance;
+    final useFrost = effects && liveBlur && !performance;
+    final button = useFrost
+        ? LiquidGlassContainer(
+            radius: size / 2,
+            // Avoid spawning 7+ simultaneous fragment shaders across circular buttons;
+            // callers over sharp photos may opt into `refract: true` for hero controls.
+            strength: ultra && refract ? .55 : 0,
+            opticalRim: true,
+            effects: effects,
+            blurSigma: 12,
+            tint: tint,
+            borderColor: active
+                ? tint.withValues(alpha: .55)
+                : (light ? const Color(0x88ffffff) : const Color(0x30ffffff)),
+            surfaceColors: effects ? surfaceColors : null,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: onPressed,
+                customBorder: const CircleBorder(),
+                child: SizedBox.square(
+                  dimension: size,
+                  child: Padding(
+                    padding: padding,
+                    child: Center(child: icon),
+                  ),
+                ),
+              ),
             ),
-          ),
-        ),
-      ),
-    );
+          )
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: useRim
+                  ? const [
+                      BoxShadow(
+                        color: Color(0x2e000000),
+                        blurRadius: 10,
+                        offset: Offset(0, 4),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: CustomPaint(
+              foregroundPainter: useRim
+                  ? GlassRim(size / 2, light, ultra, .78)
+                  : null,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: effects && !performance
+                        ? surfaceColors
+                        : (light
+                              ? const [Color(0xfff6eed9), Color(0xffeae1c9)]
+                              : const [Color(0xff262830), Color(0xff1b1d23)]),
+                  ),
+                  border: Border.all(
+                    color: active
+                        ? tint.withValues(alpha: .55)
+                        : (light
+                              ? const Color(0x24000000)
+                              : const Color(0x24ffffff)),
+                    width: .85,
+                  ),
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    onTap: onPressed,
+                    customBorder: const CircleBorder(),
+                    child: SizedBox.square(
+                      dimension: size,
+                      child: Padding(
+                        padding: padding,
+                        child: Center(child: icon),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
 
     final wrapped = tooltip == null
         ? button
@@ -844,11 +904,6 @@ class _AmbientPainter extends CustomPainter {
       oldDelegate.immersive != immersive;
 }
 
-/// The REVOLVIX brand mark: the neon-green ribbon “R” whose counter forms a
-/// play triangle. The bundled asset is the reference logo with its black
-/// tile/background cut away, so the glyph reads cleanly on any surface
-/// (dark splash, light theme, artwork placeholders). The glow is baked
-/// into the asset; launcher icons keep the full black tile.
 const revolvixMarkAsset = 'assets/branding/revolvix_mark.png';
 
 class RevolvixMark extends StatelessWidget {
@@ -861,10 +916,8 @@ class RevolvixMark extends StatelessWidget {
     final cacheWidth = (size * MediaQuery.devicePixelRatioOf(context))
         .ceil()
         .clamp(1, 512);
-    // A fallback glyph is drawn only if the asset fails to load, so the
-    // splash screen never depends on asset decoding succeeding.
-    return ConstrainedBox(
-      constraints: BoxConstraints.tightFor(width: size, height: size),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * .2),
       child: Image.asset(
         revolvixMarkAsset,
         width: size,
@@ -873,45 +926,11 @@ class RevolvixMark extends StatelessWidget {
         fit: BoxFit.contain,
         filterQuality: FilterQuality.low,
         excludeFromSemantics: true,
-        errorBuilder: (context, error, stackTrace) => CustomPaint(
-          size: Size.square(size),
-          painter: _MarkFallbackPainter(),
-        ),
+        errorBuilder: (context, error, stackTrace) =>
+            Icon(Icons.public_rounded, size: size),
       ),
     );
   }
-}
-
-/// Minimal “R” stroke used only when [revolvixMarkAsset] cannot be decoded.
-class _MarkFallbackPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.shortestSide / 100;
-    final paint = Paint()
-      ..color = accentColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 9
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final stem = Path()
-      ..moveTo(32 * s, 20 * s)
-      ..lineTo(32 * s, 82 * s);
-    canvas.drawPath(stem, paint);
-    final bowl = Path()
-      ..moveTo(32 * s, 20 * s)
-      ..lineTo(58 * s, 20 * s)
-      ..cubicTo(80 * s, 20 * s, 84 * s, 34 * s, 74 * s, 46 * s)
-      ..cubicTo(68 * s, 53 * s, 58 * s, 55 * s, 48 * s, 55 * s)
-      ..lineTo(32 * s, 55 * s);
-    canvas.drawPath(bowl, paint);
-    final leg = Path()
-      ..moveTo(50 * s, 55 * s)
-      ..lineTo(78 * s, 82 * s);
-    canvas.drawPath(leg, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _MarkFallbackPainter oldDelegate) => false;
 }
 
 class TrackArtwork extends StatelessWidget {

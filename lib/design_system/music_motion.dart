@@ -207,46 +207,43 @@ Widget favoriteTransition(Widget child, Animation<double> animation) {
   );
 }
 
-/// Shared desktop and mobile page transition. Outgoing pages ignore taps.
+/// Shared desktop and mobile page transition. Uses GPU FadeTransition (no
+/// full-screen Opacity saveLayer) so 120Hz switches stay smooth on mobile GPUs.
 Widget pageTransition(
   Widget child,
   Animation<double> animation, {
   GlassQuality quality = GlassQuality.ultra,
 }) {
-  return AnimatedBuilder(
-    animation: animation,
-    child: child,
-    builder: (_, page) {
-      final entering = animation.status != AnimationStatus.reverse;
-      final t = animation.value.clamp(0.0, 1.0);
-      if (quality == GlassQuality.performance) {
-        return IgnorePointer(
-          ignoring: !entering,
-          child: Opacity(opacity: t, child: page),
+  final entering = animation.status != AnimationStatus.reverse;
+  final faded = FadeTransition(opacity: animation, child: child);
+  if (quality == GlassQuality.performance) {
+    return IgnorePointer(ignoring: !entering, child: faded);
+  }
+  return IgnorePointer(
+    ignoring: !entering,
+    child: AnimatedBuilder(
+      animation: animation,
+      child: faded,
+      builder: (_, page) {
+        final t = animation.value.clamp(0.0, 1.0);
+        final offsetY =
+            (quality == GlassQuality.ultra ? 14 : 7) *
+            (entering ? 1 : -0.35) *
+            (1 - t);
+        final scale = quality == GlassQuality.ultra && entering
+            ? 0.975 + 0.025 * t
+            : 1.0;
+        return Transform.translate(
+          offset: Offset(0, offsetY),
+          child: scale == 1.0 ? page : Transform.scale(scale: scale, child: page),
         );
-      }
-      final offsetY =
-          (quality == GlassQuality.ultra ? 16 : 8) *
-          (entering ? 1 : -0.4) *
-          (1 - t);
-      final scale = quality == GlassQuality.ultra && entering
-          ? 0.97 + 0.03 * t
-          : 1.0;
-      return IgnorePointer(
-        ignoring: !entering,
-        child: Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset(0, offsetY),
-            child: scale == 1.0 ? page : Transform.scale(scale: scale, child: page),
-          ),
-        ),
-      );
-    },
+      },
+    ),
   );
 }
 
 /// Directional shared-axis horizontal transition tuned per UI quality tier.
+/// Uses GPU FadeTransition to avoid offscreen Opacity saveLayer stalls.
 Widget horizontalPageTransition(
   Widget child,
   Animation<double> animation,
@@ -254,34 +251,31 @@ Widget horizontalPageTransition(
   GlassQuality quality = GlassQuality.ultra,
 }) {
   final dir = direction == 0 ? 1 : direction.sign;
-  return AnimatedBuilder(
-    animation: animation,
-    child: child,
-    builder: (_, page) {
-      final entering = animation.status != AnimationStatus.reverse;
-      final t = animation.value.clamp(0.0, 1.0);
-      if (quality == GlassQuality.performance) {
-        return IgnorePointer(
-          ignoring: !entering,
-          child: Opacity(opacity: t, child: page),
-        );
-      }
-      final travel = quality == GlassQuality.ultra ? 0.16 : 0.08;
-      final dx = entering ? dir * travel * (1 - t) : -dir * travel * 0.75 * (1 - t);
-      final scale = quality == GlassQuality.ultra ? 0.97 + 0.03 * t : 1.0;
-      return IgnorePointer(
-        ignoring: !entering,
-        child: FractionalTranslation(
+  final entering = animation.status != AnimationStatus.reverse;
+  final faded = FadeTransition(opacity: animation, child: child);
+  if (quality == GlassQuality.performance) {
+    return IgnorePointer(ignoring: !entering, child: faded);
+  }
+  return IgnorePointer(
+    ignoring: !entering,
+    child: AnimatedBuilder(
+      animation: animation,
+      child: faded,
+      builder: (_, page) {
+        final t = animation.value.clamp(0.0, 1.0);
+        final travel = quality == GlassQuality.ultra ? 0.14 : 0.07;
+        final dx = entering
+            ? dir * travel * (1 - t)
+            : -dir * travel * 0.65 * (1 - t);
+        final scale = quality == GlassQuality.ultra ? 0.975 + 0.025 * t : 1.0;
+        return FractionalTranslation(
           translation: Offset(dx, 0),
-          child: Opacity(
-            opacity: t,
-            child: scale == 1.0
-                ? page
-                : Transform.scale(scale: scale, child: page),
-          ),
-        ),
-      );
-    },
+          child: scale == 1.0
+              ? page
+              : Transform.scale(scale: scale, child: page),
+        );
+      },
+    ),
   );
 }
 

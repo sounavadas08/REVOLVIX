@@ -17,8 +17,9 @@ void main() {
       if (ui.ImageFilter.isShaderFilterSupported) expect(program, isNotNull);
       Future<Uint8List> render(
         GlassQuality quality,
-        ui.FragmentProgram? effect,
-      ) async {
+        ui.FragmentProgram? effect, {
+        bool horizontalBands = false,
+      }) async {
         await tester.pumpWidget(
           MaterialApp(
             theme: revolvixTheme(Brightness.dark),
@@ -35,17 +36,26 @@ void main() {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (var i = 0; i < 12; i++)
-                              Expanded(
-                                child: ColoredBox(
-                                  color: i.isEven ? Colors.black : Colors.white,
+                        if (horizontalBands)
+                          const Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(child: ColoredBox(color: Color(0xffe53935))),
+                              Expanded(child: ColoredBox(color: Color(0xff1e88e5))),
+                            ],
+                          )
+                        else
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var i = 0; i < 12; i++)
+                                Expanded(
+                                  child: ColoredBox(
+                                    color: i.isEven ? Colors.black : Colors.white,
+                                  ),
                                 ),
-                              ),
-                          ],
-                        ),
+                            ],
+                          ),
                         const Center(
                           child: LiquidGlassContainer(
                             radius: 28,
@@ -90,6 +100,24 @@ void main() {
           difference(active, fallback, 54),
           greaterThan(300),
           reason: 'The curved rim should bend the stripes.',
+        );
+        // Verify vertical orientation is not flipped (red band stays on top, blue on bottom).
+        final bands = await render(
+          GlassQuality.ultra,
+          program,
+          horizontalBands: true,
+        );
+        final topIdx = 4 * (300 * 64 + 150);
+        final botIdx = 4 * (300 * 96 + 150);
+        expect(
+          bands[topIdx],
+          greaterThan(bands[topIdx + 2]),
+          reason: 'Top half of capsule must sample red, not flipped blue.',
+        );
+        expect(
+          bands[botIdx + 2],
+          greaterThan(bands[botIdx]),
+          reason: 'Bottom half of capsule must sample blue, not flipped red.',
         );
       }
     },

@@ -126,7 +126,7 @@ class MiniPlayer extends StatelessWidget {
     return LiquidGlassContainer(
       strength: 0,
       opticalRim: true,
-      blurSigma: 14,
+      blurSigma: 12,
       artworkPath: playback.activeCoverPath,
       artworkUrl: playback.activeCoverUrl,
       radius: MusicTheme.panel,
@@ -257,7 +257,7 @@ class MiniPlayer extends StatelessWidget {
       artworkUrl: playback.activeCoverUrl,
       effects: effects,
       radius: 28,
-      blurSigma: 14,
+      blurSigma: 12,
       padding: compact
           ? const EdgeInsets.fromLTRB(6, 5, 4, 5)
           : const EdgeInsets.fromLTRB(10, 8, 12, 8),
@@ -768,6 +768,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                               tooltip: 'Track options',
                               size: 40,
                               effects: effects,
+                              liveBlur: false,
                               onPressed: _openMoreSheet,
                               icon: Icon(
                                 Icons.more_vert_rounded,
@@ -838,6 +839,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                                 tooltip: 'Lyrics',
                                 size: 50,
                                 effects: effects,
+                                liveBlur: false,
                                 onPressed: _openLyricsSheet,
                                 icon: Icon(
                                   Icons.lyrics_outlined,
@@ -851,6 +853,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                                 tooltip: 'Add to playlist',
                                 size: 50,
                                 effects: effects,
+                                liveBlur: false,
                                 onPressed: _openPlaylistPicker,
                                 icon: Icon(
                                   Icons.add_rounded,
@@ -864,6 +867,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                                 tooltip: 'Playback queue',
                                 size: 50,
                                 effects: effects,
+                                liveBlur: false,
                                 onPressed: _openQueueSheet,
                                 icon: Icon(
                                   Icons.queue_music_rounded,
@@ -877,6 +881,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                                 tooltip: 'Audio controls',
                                 size: 50,
                                 effects: effects,
+                                liveBlur: false,
                                 onPressed: _openControlsSheet,
                                 icon: Icon(
                                   Icons.tune_rounded,
@@ -929,6 +934,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                         tooltip: 'Download',
                         size: 42,
                         effects: effects,
+                        liveBlur: false,
                         onPressed:
                             widget.onDownload ??
                             (playback.current != null ? _copyToFolder : null),
@@ -963,6 +969,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                         tooltip: 'Close Now Playing',
                         size: 42,
                         effects: effects,
+                        liveBlur: false,
                         onPressed: () => Navigator.of(context).pop(),
                         icon: Icon(
                           Icons.close_rounded,
@@ -977,6 +984,7 @@ class _PlayerViewState extends State<PlayerScreen> {
                             : 'Like song',
                         size: 42,
                         effects: effects,
+                        liveBlur: false,
                         onPressed: widget.onToggleLike,
                         icon: FavoriteGlyph(liked: liked, reduced: _reduced),
                       ),
@@ -1505,8 +1513,8 @@ class _SeekBarState extends State<_SeekBar> {
                             boxShadow: [
                               BoxShadow(
                                 color: Colors.white54,
-                                blurRadius: 8,
-                                spreadRadius: 1,
+                                blurRadius: 6,
+                                spreadRadius: 0,
                               ),
                             ],
                           ),

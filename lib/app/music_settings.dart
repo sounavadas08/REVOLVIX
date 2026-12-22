@@ -102,23 +102,8 @@ class Toggle extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: label,
-    child: Switch(
-      value: value,
-      onChanged: onChanged,
-      thumbColor: WidgetStateProperty.resolveWith(
-        (states) =>
-            states.contains(WidgetState.selected) ? Colors.black : Colors.white,
-      ),
-      trackColor: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.selected)
-            ? Colors.white
-            : const Color(0xff424449),
-      ),
-      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
-    ),
-  );
+  Widget build(BuildContext context) =>
+      LiquidGlassToggle(value: value, label: label, onChanged: onChanged);
 }
 
 class SettingsLabel extends StatelessWidget {

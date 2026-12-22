@@ -260,4 +260,95 @@ void main() {
     );
     expect(find.byType(AnimatedPositionedDirectional), findsOneWidget);
   });
+
+  testWidgets('LiquidGlassToggle morphs on press in Ultra and skips blur in idle/Performance', (
+    tester,
+  ) async {
+    var value = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (_, setState) => GlassScope(
+              quality: GlassQuality.ultra,
+              enabled: true,
+              program: null,
+              child: Center(
+                child: LiquidGlassToggle(
+                  value: value,
+                  label: 'Test switch',
+                  onChanged: (next) => setState(() => value = next),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    // Idle toggle uses zero BackdropFilter cost.
+    expect(find.byType(BackdropFilter), findsNothing);
+    // Pressing morphs the thumb into a glass capsule.
+    final center = tester.getCenter(find.byType(LiquidGlassToggle));
+    final gesture = await tester.startGesture(center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(value, isFalse);
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    // Performance mode keeps zero BackdropFilter even while held.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GlassScope(
+            quality: GlassQuality.performance,
+            enabled: true,
+            program: null,
+            child: Center(
+              child: LiquidGlassToggle(
+                value: true,
+                label: 'Perf switch',
+                onChanged: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final perfGesture = await tester.startGesture(
+      tester.getCenter(find.byType(LiquidGlassToggle)),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.byType(BackdropFilter), findsNothing);
+    await perfGesture.up();
+
+    // Non-live-blur buttons render zero BackdropFilters while keeping GlassRim.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GlassScope(
+            quality: GlassQuality.ultra,
+            enabled: true,
+            program: null,
+            child: Center(
+              child: LiquidGlassButton(
+                liveBlur: false,
+                onPressed: () {},
+                icon: const Icon(Icons.play_arrow_rounded),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.foregroundPainter is GlassRim,
+      ),
+      findsOneWidget,
+    );
+  });
 }

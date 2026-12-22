@@ -26,6 +26,7 @@ VIAddVersionKey "LegalCopyright" "Copyright © 2026 REVOLVIX"
 !define APP_UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\REVOLVIX"
 !define MUI_ABORTWARNING
 !define MUI_ICON "..\windows\runner\resources\app_icon.ico"
+!define MUI_UNICON "..\windows\runner\resources\app_icon.ico"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM

@@ -1,5 +1,9 @@
 # Project state
 
+22 December 2026. [Public Liquid Glass release](phases/04-ui-foundation/04-GLASS-VERIFICATION.md#public-development-release) pairs the Android debug APK and Windows x64 installer from 60f8d88. Personal Spotify import is disabled in both GitHub downloads.
+
+22 December 2026. [Windows installer refresh](phases/04-ui-foundation/04-GLASS-VERIFICATION.md#windows-installer-refresh) includes Antigravity's Liquid Glass changes and the planet logo. Verified the personal installer in .final and refreshed checksums. Android package unchanged.
+
 22 December 2026. [Planet logo verification](phases/04-ui-foundation/06-PLANET-LOGO.md) covers Flutter, Android and Windows. Personal builds and checksums refreshed in .final. All 63 tests passed. Two unrelated analyzer notices remain.
 
 20 December 2026. [Final combined patch](phases/07-providers/06-RADIO-AND-DEVICES.md#combined-home-patch) isolates guest and account history on Jump back in and constrains desktop navigation labels. All 63 tests passed. The patched personal APK, Windows installer and checksums are in .final.

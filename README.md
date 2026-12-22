@@ -4,33 +4,30 @@ REVOLVIX is a Flutter music player for Android and Windows. Import your own audi
 
 ## Playback controls on main
 
-On Windows, press **Space** to play or pause a loaded track. Space still types normally in text fields. **Ctrl+K** opens Search and selects any existing query. On Android, press the headset play/pause button once to toggle the current track. These changes are newer than the public playlist release linked below.
+On Windows, press **Space** to play or pause a loaded track. Space still types normally in text fields. **Ctrl+K** opens Search and selects any existing query. On Android, press the headset play/pause button once to toggle the current track.
 
 ## Personal playlist imports
 
-Search on main no longer queries Apple Music. The [personal Spotify import build](docs/provider-policy.md#personal-playlist-import) lists your playlists after browser sign-in. Choose Import on one you own to save matching JioSaavn songs locally. The December 20 playlist binaries below predate this feature.
+Search on main no longer queries Apple Music. The [personal Spotify import build](docs/provider-policy.md#personal-playlist-import) lists your playlists after browser sign-in. Choose Import on one you own to save matching JioSaavn songs locally. Personal Spotify import is disabled in the public downloads below.
 
 ## Latest APK and Windows installer
 
-[December 20, 2026 playlist update](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-20-playlists) (0.1.0+1)
+[December 22, 2026 Liquid Glass and planet logo update](https://github.com/sounavadas08/REVOLVIX/releases/tag/build-2026-12-22-liquid-glass) (0.1.0+1)
 
 | Platform | Download | Build |
 | --- | --- | --- |
-| Android | [app-debug.apk](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20-playlists/app-debug.apk) (285.8 MiB) | Regular app, debug-signed |
-| Windows x64 | [REVOLVIX-Setup.exe](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20-playlists/REVOLVIX-Setup.exe) (11.0 MiB) | Unsigned installer |
+| Android | [app-debug.apk](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-22-liquid-glass/app-debug.apk) (289.9 MiB) | Regular app, debug-signed |
+| Windows x64 | [REVOLVIX-Setup.exe](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-22-liquid-glass/REVOLVIX-Setup.exe) (12.9 MiB) | Unsigned installer |
 
-These builds are for testing. Compare the downloaded file's SHA-256 hash with [SHA256SUMS.txt](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-20-playlists/SHA256SUMS.txt).
+These builds are for testing. Compare the downloaded file's SHA-256 hash with [SHA256SUMS.txt](https://github.com/sounavadas08/REVOLVIX/releases/download/build-2026-12-22-liquid-glass/SHA256SUMS.txt).
 
 ## What's new
 
-- Playing a playlist song queues the full playlist in order from that selection. Starting another playlist replaces the previous queue, even when the song appears in both.
-- Use the play/pause button beside the playlist name. Play starts at the first song at 0:00; Pause stops playback. Browsing another playlist leaves current playback running until you select a song or press Play.
+- The rocky planet logo appears on both platforms, from the launcher through the app.
+- The floating dock shares blur work, and player controls avoid blurring artwork twice.
+- Liquid Glass uses updated reflections and refraction. The new toggle responds to pressing and dragging.
 
-- Browse trending music, charts, new releases and editorial playlists on Home. Open an album or playlist to see its tracks in order.
-- Search by title or artist, play available JioSaavn and YouTube results and reopen saved tracks from the Offline filter.
-- Keep playback controls visible across tabs and follow timed lyrics with adjustable text size.
-
-40 Flutter tests, 9 isolated database tests and Android 15/Windows native playlist playback tests passed. Android 15 emulator checks covered launch, live JioSaavn shelves and reachable email sign-in. Hosted migrations are deployed; a rollback-only hosted test verified cross-device history retrieval and account isolation. Real email delivery, actual signed-in Android/Windows interaction, physical-phone checks and avatar upload remain to verify. [Playlist verification](.planning/phases/07-providers/03-PLAYLIST-VERIFICATION.md)
+All 64 Flutter tests passed. We verified the APK signature, archive integrity and Windows installer contents. Device frame rates remain unmeasured. [Release verification](.planning/phases/04-ui-foundation/04-GLASS-VERIFICATION.md#public-development-release)
 
 ## Progress so far
 

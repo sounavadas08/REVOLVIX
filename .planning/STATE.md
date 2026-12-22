@@ -1,5 +1,7 @@
 # Project state
 
+23 December 2026. [Vercel music routes](phases/07-providers/11-VERCEL-MUSIC.md) connects the hosted web app to the shared music API. All 19 web tests, the production build and local checks of the Vercel function with live JioSaavn data and audio ranges passed.
+
 23 December 2026. [Web lyric scrolling](phases/07-providers/10-WEB-HISTORY-AND-PLAYLISTS.md#web-lyric-scrolling) uses plain white active text on a transparent background and smooths movement without rewrapping text. Verified both player views, rapid seeks, mobile resizing and reduced motion in Chrome. The production build and 18 web tests passed.
 
 23 December 2026. [Web history and playlists](phases/07-providers/10-WEB-HISTORY-AND-PLAYLISTS.md) covers listening and search history, 15 JioSaavn categories, playlist and album playback, queue controls, lyric blur and live backgrounds. All 18 tests, the production build and desktop and mobile Chrome checks passed.

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import catalog from '../api/catalog.js';
 import { mapHome, mapSongs, musicApi, videoChoices } from './music.mjs';
 import { trackLink } from './soundcloud.mjs';
 
@@ -41,12 +42,36 @@ test('scdl accepts only individual SoundCloud links and strips tracking paramete
 });
 
 const request = globalThis.fetch;
-async function withApi(t) {
-  const server = createServer(musicApi);
+async function withApi(t, handler = musicApi) {
+  const server = createServer(handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   return 'http://127.0.0.1:' + server.address().port;
 }
+
+test('Vercel handles Home and rewritten genre searches without exposing local commands', async t => {
+  const base = await withApi(t, catalog);
+  const playlist = { id: '42', title: 'Mix', type: 'playlist',
+    image: 'https://c.saavncdn.com/mix_150x150.jpg', perma_url: 'https://www.jiosaavn.com/featured/mix/42' };
+  const upstream = t.mock.method(globalThis, 'fetch', async input => {
+    const params = new URL(input).searchParams;
+    if (params.get('__call') === 'webapi.getLaunchData') return Response.json({ top_playlists: [playlist] });
+    assert.equal(params.get('__call'), 'search.getPlaylistResults');
+    assert.equal(params.get('q'), 'Hip Hop');
+    assert.equal(params.get('n'), '40');
+    return Response.json({ results: [playlist] });
+  });
+  for (const path of ['/api/music/home', '/api/catalog?musicPath=home']) {
+    const home = await request(base + path).then(r => r.json());
+    assert.equal(home[0].items[0].id, '42');
+  }
+  const result = await request(base + '/api/catalog?musicPath=playlists&q=Hip%20Hop&genre=1').then(r => r.json());
+  assert.equal(result[0].cover, 'https://c.saavncdn.com/mix_500x500.jpg');
+  assert.equal((await request(base + '/api/music/soundcloud', { method: 'POST' })).status, 405);
+  assert.equal((await request(base + '/api/catalog?musicPath=soundcloud')).status, 404);
+  assert.equal((await request(base + '/api/catalog?musicPath=../home')).status, 404);
+  assert.equal(upstream.mock.callCount(), 3);
+});
 
 test('range playback passes through audio only from the authorized CDN', async t => {
   const base = await withApi(t);
@@ -69,6 +94,11 @@ test('range playback passes through audio only from the authorized CDN', async t
   assert.equal(audio.status, 206);
   assert.equal(audio.headers.get('Content-Range'), 'bytes 2-4/10');
   assert.equal(await audio.text(), 'abc');
+  const hosted = await withApi(t, catalog);
+  const partial = await request(hosted + '/api/catalog?musicPath=stream%2Fs-123', { headers: { Range: 'bytes=2-4' } });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get('Content-Range'), 'bytes 2-4/10');
+  assert.equal(await partial.text(), 'abc');
   url = 'https://web.saavncdn.com.example.org/audio.mp4';
   assert.equal((await request(stream)).status, 404);
   assert.equal((await request(base + '/stream/other')).status, 404);

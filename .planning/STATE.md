@@ -1,5 +1,13 @@
 # Project state
 
+23 December 2026. [Web device controls and GSAP](phases/07-providers/12-WEB-DEVICES.md) adds live remote controls and player transitions. The web build, 23 web tests, 10 local sync tests and two-browser simulation passed. Live account interoperability and deployment remain unverified.
+
+23 December 2026. [Player UI packages](phases/04-ui-foundation/10-PLAYER-PACKAGES.md) refreshes both personal builds in .final after Antigravity completed the player and drawer changes. All 67 Flutter tests passed.
+
+23 December 2026. [Windows search and history artwork](phases/04-ui-foundation/09-WINDOWS-SEARCH.md) keeps downloads under Offline and centers search text. All 67 Flutter tests passed. Rebuilt and verified the personal Windows installer.
+
+23 December 2026. Portable library sync v2 (continued from Codex session `01a29e35`): applied `portable_library_sync` (`20261222204945`) to Supabase `chknhzxjtacizueglmvk`, verified advisors, wired `AccountReplica` (`revolvix_sync_pull_v2` / `revolvix_sync_apply_v2`, per-profile `web` device IDs, online favorites, portable playlists, listens, checkpoints, search history, lyrics, prefs, live sync status) into `web-app/src/App.tsx`, `MainContent.tsx` and `IntegrationsPanels.tsx`, and added `web-app/tests/replica.test.mjs`. Passed: `online_sync.test.mjs` (10/10), `web-app` `npm test` (20/20), and `npm run build` (`tsc --noEmit && vite build`). Not yet pushed to `origin/main` / deployed to Vercel; interactive signed-in multi-device sync remains to verify.
+
 23 December 2026. [Vercel music routes](phases/07-providers/11-VERCEL-MUSIC.md) connects the hosted web app to the shared music API. All 19 web tests, the production build and local checks of the Vercel function with live JioSaavn data and audio ranges passed. Chrome verified Home, search, playlists, playback, seeking and the queue on the production site.
 
 23 December 2026. [Web lyric scrolling](phases/07-providers/10-WEB-HISTORY-AND-PLAYLISTS.md#web-lyric-scrolling) uses plain white active text on a transparent background and smooths movement without rewrapping text. Verified both player views, rapid seeks, mobile resizing and reduced motion in Chrome. The production build and 18 web tests passed.

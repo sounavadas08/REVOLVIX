@@ -416,6 +416,7 @@ extension _WindowsShell on _LibraryShellState {
                 clipBehavior: Clip.antiAlias,
                 child: _page == _Page.search
                     ? TextField(
+                        textAlignVertical: TextAlignVertical.center,
                         controller: _search,
                         focusNode: _searchFocus,
                         onChanged: _onSearchChanged,
@@ -423,6 +424,7 @@ extension _WindowsShell on _LibraryShellState {
                         style: const TextStyle(fontSize: 14),
                         decoration: InputDecoration(
                           isDense: true,
+                          contentPadding: EdgeInsets.zero,
                           border: InputBorder.none,
                           prefixIcon: const Icon(Icons.search, size: 18),
                           hintText: 'Search songs, artists, albums, or online…',
@@ -1608,63 +1610,104 @@ extension _WindowsShell on _LibraryShellState {
   void _togglePanel(_DesktopPanel panel) =>
       _updateDesktop(() => _panel = _panel == panel ? null : panel);
 
-  Widget _drawer() => Material(
-    color: _black ? const Color(0xff101215) : _colors.surface,
-    child: Column(
-      children: [
-        Row(
-          children: [
-            const Spacer(),
-            _icon(
-              'Close panel',
-              Icons.close,
-              () => _updateDesktop(() => _panel = null),
-            ),
-          ],
-        ),
-        Expanded(
-          child: ListenableBuilder(
-            listenable: playback,
-            builder: (_, _) => switch (_panel) {
-              _DesktopPanel.audio => SingleChildScrollView(
-                child: AudioControlsSheet(playback: playback),
-              ),
-              _DesktopPanel.queue => QueueSheet(
-                playback: playback,
-                embedded: true,
-              ),
-              _DesktopPanel.lyrics =>
-                playback.hasTrack
-                    ? Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (library.setting('live-background') != 'off')
-                            AmbientArtworkBackground(
-                              program: widget.program,
-                              artworkPath: playback.activeCoverPath,
-                              artworkUrl: playback.activeCoverUrl,
-                              effects: true,
-                              reduceMotion: _reduced,
+  Widget _drawer() {
+    final isQueueOrLyrics =
+        _panel == _DesktopPanel.queue || _panel == _DesktopPanel.lyrics;
+    final showLive =
+        playback.hasTrack && library.setting('live-background') != 'off';
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: _black ? const Color(0xff0d0f14) : const Color(0xfffff9ee),
+        border: Border(left: BorderSide(color: _rim)),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListenableBuilder(
+          listenable: playback,
+          builder: (_, _) => Stack(
+            fit: StackFit.expand,
+            children: [
+              if (showLive)
+                AmbientArtworkBackground(
+                  program: widget.program,
+                  artworkPath: playback.activeCoverPath,
+                  artworkUrl: playback.activeCoverUrl,
+                  effects: true,
+                  reduceMotion: _reduced,
+                ),
+              Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+                    child: Row(
+                      children: [
+                        if (isQueueOrLyrics)
+                          Expanded(
+                            child: PanelSegmentTabs(
+                              selected: _panel == _DesktopPanel.lyrics ? 1 : 0,
+                              onChanged: (i) => _updateDesktop(
+                                () => _panel = i == 1
+                                    ? _DesktopPanel.lyrics
+                                    : _DesktopPanel.queue,
+                              ),
                             ),
-                          LyricsPanel(
-                            key: ValueKey(playback.activeId),
-                            library: library,
-                            playback: playback,
-                            embedded: true,
-                            effects: _effects,
-                            reduced: _reduced,
-                            preview: widget.preview,
+                          )
+                        else ...[
+                          const Padding(
+                            padding: EdgeInsets.only(left: 4),
+                            child: Text(
+                              'Audio Controls',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
                           ),
+                          const Spacer(),
                         ],
-                      )
-                    : const Center(child: Text('Play a song to see lyrics.')),
-              null => const SizedBox.shrink(),
-            },
+                        const SizedBox(width: 6),
+                        _icon(
+                          'Close panel',
+                          Icons.close,
+                          () => _updateDesktop(() => _panel = null),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: switch (_panel) {
+                      _DesktopPanel.audio => SingleChildScrollView(
+                        child: AudioControlsSheet(playback: playback),
+                      ),
+                      _DesktopPanel.queue => QueueSheet(
+                        playback: playback,
+                        embedded: true,
+                      ),
+                      _DesktopPanel.lyrics =>
+                        playback.hasTrack
+                            ? LyricsPanel(
+                                key: ValueKey(playback.activeId),
+                                library: library,
+                                playback: playback,
+                                embedded: true,
+                                effects: _effects,
+                                reduced: _reduced,
+                                preview: widget.preview,
+                              )
+                            : const Center(
+                                child: Text('Play a song to see lyrics.'),
+                              ),
+                      null => const SizedBox.shrink(),
+                    },
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   void _mute() {
     final volume = playback.player.volume;

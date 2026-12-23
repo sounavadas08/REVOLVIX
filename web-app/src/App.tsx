@@ -1,3 +1,6 @@
+import { DeviceList, playbackAction } from './utils/devices';
+import { DeviceDialog } from './components/DeviceDialog';
+import { usePanel } from './utils/motion';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppView,
@@ -9,7 +12,6 @@ import type {
   OpenSubsonicConfig,
   PlaybackCheckpoint,
   Playlist,
-  RemotePlaybackDevice,
   RepeatMode,
   SavedLyrics,
   SearchScope,
@@ -31,6 +33,7 @@ import {
 import {
   fetchAudiusRelated,
   decodeTrack,
+  parseLrc,
   searchJioSaavn,
   resolveInternetArchiveStream,
   searchAudiusTracks,
@@ -41,8 +44,7 @@ import {
   testOpenSubsonic,
 } from './utils/opensubsonic';
 import {
-  cloudApplyFavorite,
-  cloudApplyResume,
+  cloudApply,
   cloudListDevices,
   cloudPlayerAction,
   cloudPullChanges,
@@ -53,6 +55,7 @@ import {
   getDefaultCloudConfig,
   getOrCreateDeviceId,
 } from './utils/cloudSync';
+import { AccountReplica, cloudKey, describe } from './utils/replica';
 import {
   completeSpotifyPkceIfPresent,
   fetchSpotifyPlaylistTracks,
@@ -194,10 +197,16 @@ export function App() {
     'checkpoints' + profile, key => realEntries(loadJson<Record<string, PlaybackCheckpoint>>(key, {})));
   const [searchHistory, setSearchHistory] = useProfileValue<string[]>('searchHistory' + profile, key => loadJson(key, []));
   const [cloudDevices, setCloudDevices] = useState<CloudDevice[]>([]);
-  const [remoteDevices, setRemoteDevices] = useState<RemotePlaybackDevice[]>([]);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [, refreshDevices] = useState(0);
   const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
-  const [syncCursor, setSyncCursor] = useState<number>(() => loadJson<number>('syncCursor', 0));
-  const deviceId = useMemo(() => getOrCreateDeviceId(), []);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('idle');
+  const [cloudPendingCount, setCloudPendingCount] = useState<number>(0);
+  const deviceId = useMemo(() => getOrCreateDeviceId(profile), [profile]);
+  const replicaRef = useRef<AccountReplica | null>(null);
+  const syncInFlightRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const tracksRef = useRef<Track[]>([]);
   const [spotifyToken, setSpotifyToken] = useState<string | null>(() => getSavedSpotifyToken());
 
   // Search state
@@ -278,6 +287,7 @@ export function App() {
     }
     return Array.from(byId.values());
   }, [localTracks, serverTracks, savedOnlineTracks, durationOverrides, listens]);
+  tracksRef.current = tracks;
 
   const likedIds = useMemo(() => new Set(likedIdsList), [likedIdsList]);
   const currentTrack = queue[queueIndex] ?? null;
@@ -319,7 +329,6 @@ export function App() {
   useEffect(() => saveJson('serverConfig', serverConfig), [serverConfig]);
   useEffect(() => saveJson('cloudConfig', cloudConfig), [cloudConfig]);
   useEffect(() => saveJson('cloudSession', cloudSession), [cloudSession]);
-  useEffect(() => saveJson('syncCursor', syncCursor), [syncCursor]);
   useEffect(() => saveJson('volume', volume), [volume]);
   useEffect(() => saveJson('isMuted', isMuted), [isMuted]);
   useEffect(() => saveJson('shuffle', shuffleActive), [shuffleActive]);
@@ -387,11 +396,13 @@ export function App() {
     recordedProfile.current = profile;
     const entry: Listen = { trackId: currentTrack.id, playedAt: Date.now() };
     if (currentTrack.source === 'online' || currentTrack.source === 'archive') entry.track = currentTrack;
+    replicaRef.current?.listen(currentTrack, entry);
     setListens(prev => [entry, ...prev].slice(0, historyLimit));
   };
 
   const saveCheckpoint = useCallback((track: Track, pos: number, dur: number) => {
     if (recordedProfile.current !== profile || !Number.isFinite(pos) || pos < 3) return;
+    replicaRef.current?.resume(track, pos);
     setCheckpoints((prev) => ({
       ...prev,
       [track.id]: {
@@ -764,152 +775,240 @@ export function App() {
     [currentTrack, getActiveAudio, saveCheckpoint]
   );
 
-  // Supabase cloud sync helpers
+  // Supabase cloud sync helpers (portable library sync v2 + AccountReplica outbox)
+  const refreshInFlight = useRef<{ session: CloudSession; request: Promise<CloudSession> } | null>(null);
   const ensureFreshSession = useCallback(async (): Promise<CloudSession | null> => {
     if (!cloudConfig || !cloudSession) return null;
     if (Date.now() < cloudSession.expiresAt - 60_000) return cloudSession;
     try {
-      const refreshed = await cloudRefreshSession(cloudConfig, cloudSession.refreshToken);
-      setCloudSession(refreshed);
+      // Library sync, player publication and discovery can all notice expiry at once.
+      if (refreshInFlight.current?.session !== cloudSession) {
+        refreshInFlight.current = {
+          session: cloudSession,
+          request: cloudRefreshSession(cloudConfig, cloudSession.refreshToken),
+        };
+      }
+      const refreshed = await refreshInFlight.current.request;
+      setCloudSession(current => current === cloudSession ? refreshed : current);
       return refreshed;
-    } catch {
-      setCloudSession(null);
-      toast('Cloud session expired — sign in again to sync.');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '';
+      if (msg.includes('expired')) {
+        setCloudSession(current => current === cloudSession ? null : current);
+        toast('Cloud session expired — sign in again to sync.');
+      } else {
+        setCloudSyncStatus('offline');
+      }
       return null;
+    } finally {
+      if (refreshInFlight.current?.session === cloudSession) refreshInFlight.current = null;
     }
   }, [cloudConfig, cloudSession, toast]);
 
-  const runCloudSync = useCallback(async () => {
-    if (!cloudConfig || !cloudSession) return;
+  const applyReplicaProjection = useCallback(
+    (replica: AccountReplica) => {
+      const proj = replica.project(tracksRef.current);
+      if (proj.online.length > 0) {
+        setSavedOnlineTracks((prev) => {
+          const byId = new Map(prev.map((t) => [t.id, t]));
+          for (const t of proj.online) byId.set(t.id, t);
+          return Array.from(byId.values()).slice(0, historyLimit);
+        });
+      }
+      if (proj.likes.size > 0) {
+        setLikedIdsList((prev) => {
+          const next = new Set(prev);
+          for (const [id, liked] of proj.likes) {
+            if (liked) next.add(id);
+            else next.delete(id);
+          }
+          return Array.from(next);
+        });
+      }
+      if (proj.playlists.size > 0) {
+        setPlaylists((prev) => {
+          const byId = new Map(prev.map((p) => [p.id, p]));
+          for (const [id, pl] of proj.playlists) {
+            if (pl === null) byId.delete(id);
+            else byId.set(id, pl);
+          }
+          return Array.from(byId.values());
+        });
+      }
+      if (proj.searches.length > 0 || Array.from(replica.values().keys()).some((k) => k.startsWith('document:search:'))) {
+        setSearchHistory(proj.searches);
+      }
+      if (proj.listens.length > 0 || Array.from(replica.values().keys()).some((k) => k.startsWith('document:listen:'))) {
+        setListens(proj.listens);
+      }
+      if (Object.keys(proj.checkpoints).length > 0) {
+        setCheckpoints((prev) => ({ ...prev, ...proj.checkpoints }));
+      }
+      if (proj.lyrics.size > 0) {
+        setLyricsById((prev) => {
+          const next = { ...prev };
+          for (const [id, raw] of proj.lyrics) {
+            const parsed = parseLrc(raw);
+            next[id] = {
+              plain: raw,
+              synced: parsed.length > 0 ? parsed : undefined,
+              source: parsed.length > 0 ? 'Synced' : 'Cloud',
+            };
+          }
+          return next;
+        });
+      }
+      const themePref = proj.prefs.get('theme');
+      if (themePref === 'dark' || themePref === 'light') setTheme(themePref);
+      const motionPref = proj.prefs.get('reduce-motion');
+      if (motionPref === 'on' || motionPref === 'off') setReduceMotion(motionPref === 'on');
+      const blurPref = proj.prefs.get('blur-lyrics');
+      if (blurPref === 'on' || blurPref === 'off') setBlurLyrics(blurPref === 'on');
+      const bgPref = proj.prefs.get('live-background');
+      if (bgPref === 'on' || bgPref === 'off') setLiveBackground(bgPref === 'on');
+      const qualityPref = proj.prefs.get('glass-quality');
+      if (qualityPref === 'ultra' || qualityPref === 'balanced' || qualityPref === 'performance') {
+        setUiTier(qualityPref);
+      }
+      const radioPref = proj.prefs.get('song-radio');
+      if (radioPref === 'on' || radioPref === 'off') {
+        setPipeline((p) => (p.songRadioAutoplay === (radioPref === 'on') ? p : { ...p, songRadioAutoplay: radioPref === 'on' }));
+      }
+    },
+    [setSearchHistory, setListens, setCheckpoints]
+  );
+
+  const runCloudSync = useCallback(async (silent = false) => {
+    const replica = replicaRef.current;
+    if (!cloudConfig || !cloudSession || !replica || syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setCloudSyncBusy(true);
+    setCloudSyncStatus('syncing');
     try {
       const sess = await ensureFreshSession();
       if (!sess) return;
       await cloudRegisterDevice(cloudConfig, sess.accessToken, deviceId);
-      const pulled = await cloudPullChanges(cloudConfig, sess.accessToken, deviceId, syncCursor);
-      setSyncCursor(pulled.cursor);
+      const conflict = await replica.sync(
+        (cursor) => cloudPullChanges(cloudConfig, sess.accessToken, deviceId, cursor),
+        (edit) => cloudApply(cloudConfig, sess.accessToken, deviceId, edit)
+      );
+      applyReplicaProjection(replica);
+      setCloudPendingCount(replica.state.edits.length);
 
-      // Apply pulled favorites matching local SHA-256 hashes
-      const shaMap = new Map<string, string>();
-      for (const t of tracks) if (t.sha256) shaMap.set(t.sha256, t.id);
-
-      const likeAdds: string[] = [];
-      const likeRemoves: string[] = [];
-      for (const ch of pulled.changes) {
-        if (ch.kind === 'favorite') {
-          const id = shaMap.get(ch.entity_key);
-          if (!id) continue;
-          if (ch.data.liked === true) likeAdds.push(id);
-          else likeRemoves.push(id);
-        } else if (ch.kind === 'resume') {
-          const sha = String(ch.data.track_key ?? '');
-          const matchedId = shaMap.get(sha);
-          if (matchedId) {
-            setCheckpoints((prev) => ({
-              ...prev,
-              [matchedId]: {
-                trackId: matchedId,
-                title: String(ch.data.title ?? ''),
-                artist: String(ch.data.artist ?? ''),
-                positionSec: (Number(ch.data.position_ms) || 0) / 1000,
-                durationSec: (Number(ch.data.duration_ms) || 0) / 1000,
-                updatedAt: Date.now(),
-                sha256: sha,
-              },
-            }));
-          }
-        }
-      }
-      if (likeAdds.length || likeRemoves.length) {
-        setLikedIdsList((prev) => {
-          const set = new Set(prev);
-          for (const id of likeAdds) set.add(id);
-          for (const id of likeRemoves) set.delete(id);
-          return Array.from(set);
-        });
-      }
-
-      const [devs, playerResp] = await Promise.all([
-        cloudListDevices(cloudConfig, sess.accessToken),
-        cloudPlayerAction(cloudConfig, sess.accessToken, deviceId, 'list', {}).catch(() => ({
-          devices: [],
-        })),
-      ]);
-      setCloudDevices(devs);
-      if (Array.isArray(playerResp.devices)) {
-        setRemoteDevices(playerResp.devices.filter((d) => d.id !== deviceId));
-      }
-
-      // Push current checkpoint if SHA-256 available
-      if (recordedProfile.current === profile && currentTrack?.sha256 && currentTime > 3) {
-        await cloudApplyResume(cloudConfig, sess.accessToken, deviceId, {
-          trackId: currentTrack.id,
-          title: currentTrack.title,
-          artist: currentTrack.artist,
-          album: currentTrack.album,
-          positionSec: currentTime,
-          durationSec: liveDuration || currentTrack.duration,
-          updatedAt: Date.now(),
-          sha256: currentTrack.sha256,
-        }).catch(() => {});
-      }
-      toast('Cloud sync complete.');
+      setCloudDevices(await cloudListDevices(cloudConfig, sess.accessToken));
+      setCloudSyncStatus(conflict ? 'conflict' : 'upToDate');
+      if (!silent) toast(conflict ? 'Synced (newer server edit kept).' : 'Cloud sync complete.');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Cloud sync failed.');
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('revolvix_device_unavailable')) {
+        setCloudSyncStatus('revoked');
+      } else if (err instanceof TypeError || /network|fetch|timeout|abort/i.test(msg)) {
+        setCloudSyncStatus('offline');
+      } else {
+        setCloudSyncStatus('unavailable');
+      }
+      if (!silent) toast(msg || 'Cloud sync failed.');
     } finally {
+      syncInFlightRef.current = false;
       setCloudSyncBusy(false);
     }
-  }, [
-    cloudConfig,
-    cloudSession,
-    ensureFreshSession,
-    deviceId,
-    syncCursor,
-    profile,
-    setCheckpoints,
-    tracks,
-    currentTrack,
-    currentTime,
-    liveDuration,
-    toast,
-  ]);
+  }, [cloudConfig, cloudSession, ensureFreshSession, deviceId, applyReplicaProjection, toast]);
 
-  // Publish active playback state & poll remote commands when signed in
+  // Mount/unmount AccountReplica per signed-in account and schedule background sync
   useEffect(() => {
-    if (!cloudConfig || !cloudSession || !currentTrack) return;
-    const id = window.setInterval(async () => {
+    if (!cloudConfig || !cloudSession?.userId) {
+      replicaRef.current = null;
+      setCloudPendingCount(0);
+      setCloudSyncStatus('idle');
+      return;
+    }
+    const replica = new AccountReplica('revolvix.web.replica:' + cloudSession.userId);
+    replica.wake = () => {
+      setCloudPendingCount(replica.state.edits.length);
+      if (syncTimerRef.current != null) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(() => {
+        void runCloudSync(true);
+      }, 1200);
+    };
+    replicaRef.current = replica;
+    setCloudPendingCount(replica.state.edits.length);
+    applyReplicaProjection(replica);
+    void runCloudSync(true);
+
+    const onOnline = () => void runCloudSync(true);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void runCloudSync(true);
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+      if (syncTimerRef.current != null) window.clearTimeout(syncTimerRef.current);
+    };
+  }, [cloudConfig?.origin, cloudSession?.userId]);
+
+  const connected = !!cloudConfig && !!cloudSession && cloudSyncStatus !== 'revoked';
+  const devicesVisible = devicesOpen || view.kind === 'account';
+  const deviceList = useMemo(() => new DeviceList(deviceId, async (action, data) => {
+    const session = await ensureFreshSession();
+    if (!session || !cloudConfig) throw new Error('Sign in required');
+    return cloudPlayerAction(cloudConfig, session.accessToken, deviceId, action, data);
+  }, () => refreshDevices(n => n + 1)), [cloudConfig, deviceId, ensureFreshSession, devicesVisible, connected]);
+
+  useEffect(() => {
+    if (!connected || !devicesVisible) return;
+    let stopped = false;
+    let timer: number;
+    async function poll() {
+      await deviceList.refresh();
+      if (!stopped) timer = window.setTimeout(poll, 3000);
+    }
+    void poll();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [connected, devicesVisible, deviceList]);
+
+  // Read the latest transport state without restarting the heartbeat on every audio tick.
+  const transport = useRef({ isPlaying, handleNext, handlePrevious, handlePlayPause });
+  useEffect(() => {
+    transport.current = { isPlaying, handleNext, handlePrevious, handlePlayPause };
+  });
+  const hasNext = queueIndex + 1 < queue.length;
+  useEffect(() => {
+    if (!connected || !currentTrack || !cloudConfig) return;
+    const config = cloudConfig;
+    const { title, artist } = currentTrack;
+    const instance = publishInstanceRef.current;
+    let stopped = false;
+    let timer: number;
+    async function publish() {
+      let delay = 3000;
       try {
-        const sess = await ensureFreshSession();
-        if (!sess) return;
-        const res = await cloudPlayerAction(cloudConfig, sess.accessToken, deviceId, 'publish', {
-          instance: publishInstanceRef.current,
-          title: currentTrack.title,
-          artist: currentTrack.artist,
-          playing: isPlaying,
-          next: queueIndex + 1 < queue.length,
+        const session = await ensureFreshSession();
+        if (!session || stopped) return;
+        const { command } = await cloudPlayerAction(config, session.accessToken, deviceId, 'publish', {
+          instance, title, artist, playing: transport.current.isPlaying, next: hasNext,
         });
-        if (res.command === 'play' && !isPlaying) handlePlayPause();
-        else if (res.command === 'pause' && isPlaying) handlePlayPause();
-        else if (res.command === 'next') handleNext(false);
-        else if (res.command === 'previous') handlePrevious();
+        if (stopped || instance !== publishInstanceRef.current) return;
+        const player = transport.current;
+        const action = playbackAction(command, player.isPlaying, hasNext);
+        if (action === 'toggle') player.handlePlayPause();
+        if (action === 'next') void player.handleNext(false);
+        if (action === 'previous') void player.handlePrevious();
+        if (command) delay = 350;
       } catch {
-        // Ignore transient network failures.
+        delay = 5000;
+      } finally {
+        if (!stopped) timer = window.setTimeout(publish, delay);
       }
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [
-    cloudConfig,
-    cloudSession,
-    currentTrack,
-    isPlaying,
-    queueIndex,
-    queue.length,
-    deviceId,
-    ensureFreshSession,
-    handlePlayPause,
-    handleNext,
-    handlePrevious,
-  ]);
+    }
+    timer = window.setTimeout(publish, 100);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [connected, cloudConfig, currentTrack?.id, playRevision, hasNext, deviceId, ensureFreshSession]);
+
+  const reduced = reduceMotion || uiTier === 'performance';
+  const drawer = usePanel(queueOpen ? 'queue' : lyricsOpen ? 'lyrics' : '', reduced, 32, 0);
+  const fullscreen = usePanel(fullscreenOpen && currentTrack ? 'player' : '', reduced, 0, 28);
 
   const handleToggleLike = useCallback(
     (track: Track) => {
@@ -924,27 +1023,12 @@ export function App() {
         toast(`Saved “${track.title}” to Liked Songs`);
         return [track.id, ...prev];
       });
-      if (cloudConfig && cloudSession && track.sha256) {
-        ensureFreshSession().then((sess) => {
-          if (sess) {
-            cloudApplyFavorite(
-              cloudConfig,
-              sess.accessToken,
-              deviceId,
-              {
-                sha256: track.sha256!,
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                durationSec: track.duration,
-              },
-              nowLiked
-            ).catch(() => {});
-          }
-        });
+      if (replicaRef.current) {
+        const d = describe(track);
+        if (d) replicaRef.current.put('favorite', { ...d, liked: nowLiked });
       }
     },
-    [cacheOnlineTrack, cloudConfig, cloudSession, deviceId, ensureFreshSession, toast]
+    [cacheOnlineTrack, toast]
   );
 
   const handleQueueAll = useCallback((items: Track[], next = false) => {
@@ -989,6 +1073,26 @@ export function App() {
     toast('Cleared upcoming queue');
   }, [queueIndex, toast]);
 
+  const pushPlaylistDoc = useCallback((pl: Playlist | null, deletedId?: string) => {
+    const replica = replicaRef.current;
+    if (!replica) return;
+    if (!pl) {
+      if (deletedId) replica.doc('playlist:' + deletedId, null);
+      return;
+    }
+    const byId = new Map(tracksRef.current.map((t) => [t.id, t]));
+    const descriptors = pl.trackIds
+      .map((tid) => byId.get(tid))
+      .filter((t): t is Track => Boolean(t))
+      .map((t) => describe(t))
+      .filter((d): d is NonNullable<ReturnType<typeof describe>> => Boolean(d));
+    replica.doc('playlist:' + pl.id, {
+      name: pl.name.slice(0, 150) || 'Playlist',
+      description: (pl.description || '').slice(0, 2000),
+      tracks: descriptors.slice(0, 1000),
+    });
+  }, []);
+
   // Playlist CRUD
   const handleCreatePlaylistSubmit = useCallback(
     (name: string, description: string, pendingTrack?: Track) => {
@@ -1003,30 +1107,39 @@ export function App() {
         createdAt: Date.now(),
       };
       setPlaylists((prev) => [next, ...prev]);
+      pushPlaylistDoc(next);
       setPlaylistDialog(null);
       toast(`Created playlist “${name}”`);
       if (!pendingTrack) navigate({ kind: 'playlist', id });
     },
-    [cacheOnlineTrack, navigate, toast]
+    [cacheOnlineTrack, navigate, pushPlaylistDoc, toast]
   );
 
   const handleRenamePlaylistSubmit = useCallback(
     (id: string, name: string, description: string) => {
-      setPlaylists((prev) => prev.map((p) => (p.id === id ? { ...p, name, description } : p)));
+      setPlaylists((prev) =>
+        prev.map((p) => {
+          if (p.id !== id) return p;
+          const updated = { ...p, name, description };
+          pushPlaylistDoc(updated);
+          return updated;
+        })
+      );
       setPlaylistDialog(null);
       toast(`Updated “${name}”`);
     },
-    [toast]
+    [pushPlaylistDoc, toast]
   );
 
   const handleDeletePlaylist = useCallback(
     (id: string) => {
       const found = playlists.find((p) => p.id === id);
       setPlaylists((prev) => prev.filter((p) => p.id !== id));
+      pushPlaylistDoc(null, id);
       if (view.kind === 'playlist' && view.id === id) navigate({ kind: 'library', tab: 'playlists' });
       if (found) toast(`Deleted “${found.name}”`);
     },
-    [playlists, view, navigate, toast]
+    [playlists, view, navigate, pushPlaylistDoc, toast]
   );
 
   const handleAddTrackToPlaylist = useCallback(
@@ -1038,17 +1151,21 @@ export function App() {
         prev.map((p) => {
           if (p.id !== playlistId) return p;
           plName = p.name;
+          let updated: Playlist;
           if (p.trackIds.includes(track.id)) {
-            return { ...p, trackIds: p.trackIds.filter((id) => id !== track.id) };
+            updated = { ...p, trackIds: p.trackIds.filter((id) => id !== track.id) };
+          } else {
+            added = true;
+            updated = { ...p, trackIds: [...p.trackIds, track.id] };
           }
-          added = true;
-          return { ...p, trackIds: [...p.trackIds, track.id] };
+          pushPlaylistDoc(updated);
+          return updated;
         })
       );
       setAddToPlaylistTrack(null);
       if (plName) toast(added ? `Added to “${plName}”` : `Removed from “${plName}”`);
     },
-    [cacheOnlineTrack, toast]
+    [cacheOnlineTrack, pushPlaylistDoc, toast]
   );
 
   const handleToggleTrackInPlaylist = useCallback(
@@ -1058,14 +1175,16 @@ export function App() {
         prev.map((p) => {
           if (p.id !== playlistId) return p;
           const exists = p.trackIds.includes(track.id);
-          return {
+          const updated = {
             ...p,
             trackIds: exists ? p.trackIds.filter((id) => id !== track.id) : [...p.trackIds, track.id],
           };
+          pushPlaylistDoc(updated);
+          return updated;
         })
       );
     },
-    [cacheOnlineTrack]
+    [cacheOnlineTrack, pushPlaylistDoc]
   );
 
   const handleMovePlaylistTrack = useCallback((playlistId: string, index: number, delta: -1 | 1) => {
@@ -1077,16 +1196,23 @@ export function App() {
         const ids = [...p.trackIds];
         const [moved] = ids.splice(index, 1);
         ids.splice(target, 0, moved);
-        return { ...p, trackIds: ids };
+        const updated = { ...p, trackIds: ids };
+        pushPlaylistDoc(updated);
+        return updated;
       })
     );
-  }, []);
+  }, [pushPlaylistDoc]);
 
   const handleRemovePlaylistTrack = useCallback((playlistId: string, index: number) => {
     setPlaylists((prev) =>
-      prev.map((p) => (p.id === playlistId ? { ...p, trackIds: p.trackIds.filter((_, i) => i !== index) } : p))
+      prev.map((p) => {
+        if (p.id !== playlistId) return p;
+        const updated = { ...p, trackIds: p.trackIds.filter((_, i) => i !== index) };
+        pushPlaylistDoc(updated);
+        return updated;
+      })
     );
-  }, []);
+  }, [pushPlaylistDoc]);
 
   // Import local files or folders into IndexedDB
   const handleFilesSelected = useCallback(
@@ -1288,6 +1414,24 @@ export function App() {
 
   const handleSaveLyrics = useCallback((trackId: string, lyrics: SavedLyrics) => {
     setLyricsById((prev) => ({ ...prev, [trackId]: lyrics }));
+    const replica = replicaRef.current;
+    if (replica) {
+      const trk = tracksRef.current.find((t) => t.id === trackId);
+      const key = trk ? cloudKey(trk) : trackId;
+      const serialized = lyrics.synced?.length
+        ? lyrics.synced
+            .map((l) => {
+              const m = Math.floor(l.time / 60).toString().padStart(2, '0');
+              const s = Math.floor(l.time % 60).toString().padStart(2, '0');
+              const cs = Math.floor((l.time % 1) * 100).toString().padStart(2, '0');
+              return `[${m}:${s}.${cs}] ${l.text}`;
+            })
+            .join('\n')
+        : lyrics.plain;
+      if (/^[a-zA-Z0-9_.:-]+$/.test(key)) {
+        replica.doc('lyrics:' + key, serialized.slice(0, 65000));
+      }
+    }
   }, []);
 
   const handleExportLibrary = useCallback(() => {
@@ -1389,6 +1533,7 @@ export function App() {
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       const target = e.target as HTMLElement | null;
       const typing =
         target &&
@@ -1546,7 +1691,9 @@ export function App() {
           recentIds={recentIds}
           listens={listens}
           onRemoveListen={index => {
-            const id = listens[index].trackId;
+            const removed = listens[index];
+            const id = removed.trackId;
+            replicaRef.current?.forgetListen(removed, tracksRef.current.find((t) => t.id === id));
             const remaining = listens.filter((_, i) => i !== index);
             setListens(remaining);
             if (!remaining.some(entry => entry.trackId === id)) {
@@ -1573,8 +1720,14 @@ export function App() {
           reduceMotion={reduceMotion}
           blurLyrics={blurLyrics}
           liveBackground={liveBackground}
-          onToggleBlurLyrics={() => setBlurLyrics(v => !v)}
-          onToggleLiveBackground={() => setLiveBackground(v => !v)}
+          onToggleBlurLyrics={() => setBlurLyrics(v => {
+            replicaRef.current?.doc('pref:blur-lyrics', !v ? 'on' : 'off');
+            return !v;
+          })}
+          onToggleLiveBackground={() => setLiveBackground(v => {
+            replicaRef.current?.doc('pref:live-background', !v ? 'on' : 'off');
+            return !v;
+          })}
           pipeline={pipeline}
           serverConfig={serverConfig}
           serverVersion={serverVersion}
@@ -1582,8 +1735,11 @@ export function App() {
           cloudConfig={cloudConfig}
           cloudSession={cloudSession}
           cloudDevices={cloudDevices}
-          remoteDevices={remoteDevices}
+          remoteDevices={deviceList.devices}
+          remoteMessage={deviceList.message}
           cloudSyncBusy={cloudSyncBusy}
+          cloudSyncStatus={cloudSyncStatus}
+          cloudPendingCount={cloudPendingCount}
           deviceId={deviceId}
           spotifyToken={spotifyToken}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -1592,11 +1748,18 @@ export function App() {
           onNavigate={navigate}
           onSearchQueryChange={setSearchQuery}
           onSearchScopeChange={setSearchScope}
-          onCommitSearchHistory={(q) =>
-            setSearchHistory(prev => rememberSearch(prev, q))
-          }
-          onRemoveSearchHistory={(q) => setSearchHistory((prev) => prev.filter((x) => x !== q))}
-          onClearSearchHistory={() => setSearchHistory([])}
+          onCommitSearchHistory={(q) => {
+            replicaRef.current?.search(q);
+            setSearchHistory(prev => rememberSearch(prev, q));
+          }}
+          onRemoveSearchHistory={(q) => {
+            replicaRef.current?.forgetSearch(q);
+            setSearchHistory((prev) => prev.filter((x) => x !== q));
+          }}
+          onClearSearchHistory={() => {
+            replicaRef.current?.forgetSearch();
+            setSearchHistory([]);
+          }}
           onPlayList={handlePlayList}
           onPlayPlaylist={handlePlayPlaylist}
           onToggleLike={handleToggleLike}
@@ -1611,6 +1774,11 @@ export function App() {
           onRemovePlaylistTrack={handleRemovePlaylistTrack}
           onClearRecent={() => {
             recordedProfile.current = undefined;
+            if (replicaRef.current) {
+              for (const entry of listens) {
+                replicaRef.current.forgetListen(entry, tracksRef.current.find((t) => t.id === entry.trackId));
+              }
+            }
             setListens([]);
             setCheckpoints({});
             toast('Cleared listening history');
@@ -1618,9 +1786,19 @@ export function App() {
           onImportAudio={() => fileInputRef.current?.click()}
           onImportFolder={() => folderInputRef.current?.click()}
           onImportPlaylistFile={() => importPlaylistRef.current?.click()}
-          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onUiTierChange={setUiTier}
-          onToggleReduceMotion={() => setReduceMotion((v) => !v)}
+          onToggleTheme={() => setTheme((t) => {
+            const next = t === 'dark' ? 'light' : 'dark';
+            replicaRef.current?.doc('pref:theme', next);
+            return next;
+          })}
+          onUiTierChange={(tier) => {
+            replicaRef.current?.doc('pref:glass-quality', tier);
+            setUiTier(tier);
+          }}
+          onToggleReduceMotion={() => setReduceMotion((v) => {
+            replicaRef.current?.doc('pref:reduce-motion', !v ? 'on' : 'off');
+            return !v;
+          })}
           onOpenAudioPipeline={() => setPipelineModalOpen(true)}
           onExportLibrary={handleExportLibrary}
           onServerConnect={async (cfg, version) => {
@@ -1649,11 +1827,11 @@ export function App() {
             if (!sess && cloudConfig && cloudSession) {
               await cloudSignOut(cloudConfig, cloudSession.accessToken);
               setCloudDevices([]);
-              setRemoteDevices([]);
+              setDevicesOpen(false);
             }
             setCloudSession(sess);
           }}
-          onCloudSyncNow={runCloudSync}
+          onCloudSyncNow={() => runCloudSync(false)}
           onCloudRevokeDevice={async (targetId) => {
             if (!cloudConfig || !cloudSession) return;
             const sess = await ensureFreshSession();
@@ -1662,32 +1840,26 @@ export function App() {
             setCloudDevices(await cloudListDevices(cloudConfig, sess.accessToken));
             toast('Device unlinked.');
           }}
-          onCloudRemoteCommand={async (device, command) => {
-            if (!cloudConfig || !cloudSession) return;
-            const sess = await ensureFreshSession();
-            if (!sess) return;
-            await cloudPlayerAction(cloudConfig, sess.accessToken, deviceId, 'send', {
-              target: device.id,
-              instance: device.instance,
-              command,
-            });
-            toast(`Sent ${command} to ${device.label}.`);
-          }}
+          onCloudRemoteCommand={(device, command) => deviceList.send(device, command)}
           onSpotifyTokenCleared={() => setSpotifyToken(null)}
           onSpotifyImportPlaylist={handleSpotifyImportPlaylist}
           onStartRadioFromTrack={(track) => generateSongRadio(track, true)}
         />
 
-        {(queueOpen || lyricsOpen) && (
-          <div className="fixed top-0 right-0 bottom-[90px] z-40 max-w-full bg-[var(--rx-canvas)] lg:static lg:h-full lg:bg-transparent">
-            {queueOpen ? (
+        {drawer.visible && (
+          <div ref={drawer.ref} className="fixed top-0 right-0 bottom-[90px] z-40 max-w-full bg-[var(--rx-canvas)] lg:static lg:h-full lg:bg-transparent">
+            {drawer.visible === 'queue' ? (
               <QueueDrawer
                 queue={queue}
                 currentIndex={queueIndex}
                 isPlaying={isPlaying}
                 songRadioAutoplay={pipeline.songRadioAutoplay}
                 onToggleSongRadio={() =>
-                  setPipeline((p) => ({ ...p, songRadioAutoplay: !p.songRadioAutoplay }))
+                  setPipeline((p) => {
+                    const next = !p.songRadioAutoplay;
+                    replicaRef.current?.doc('pref:song-radio', next ? 'on' : 'off');
+                    return { ...p, songRadioAutoplay: next };
+                  })
                 }
                 onStartRadio={() => currentTrack && generateSongRadio(currentTrack, true)}
                 onClose={() => setQueueOpen(false)}
@@ -1710,7 +1882,12 @@ export function App() {
         )}
       </div>
 
+      {devicesOpen && <DeviceDialog devices={deviceList.devices} signedIn={connected}
+        reduced={reduced} message={deviceList.message} send={(d, cmd) => deviceList.send(d, cmd)}
+        close={() => setDevicesOpen(false)}
+        account={() => { setDevicesOpen(false); navigate({ kind: 'account' }); }} />}
       <PlayerBar
+        onDevices={() => setDevicesOpen(true)}
         currentTrack={currentTrack}
         isPlaying={isPlaying}
         currentTime={currentTime}
@@ -1763,7 +1940,8 @@ export function App() {
         }}
       />
 
-      {fullscreenOpen && currentTrack && (
+      {fullscreen.visible && currentTrack && (
+        <div ref={fullscreen.ref} className="fixed inset-0 z-[60]">
         <FullscreenPlayer
           track={currentTrack}
           isPlaying={isPlaying}
@@ -1788,7 +1966,11 @@ export function App() {
           onMoveQueue={handleMoveQueue}
           onRemoveQueue={handleRemoveQueue}
           onClearUpcoming={handleClearUpcoming}
+          onAddToPlaylist={() => setAddToPlaylistTrack(currentTrack)}
+          onOpenOptions={() => setMenuTrack(currentTrack)}
+          onOpenAudioControls={() => setPipelineModalOpen(true)}
         />
+        </div>
       )}
 
       {pipelineModalOpen && (

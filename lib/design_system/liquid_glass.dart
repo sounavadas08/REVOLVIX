@@ -665,12 +665,15 @@ class _AmbientArtworkBackgroundState extends State<AmbientArtworkBackground>
               ),
             ),
             ColoredBox(
-              color: Theme.of(context).colorScheme.surface.withValues(
+              color: (light
+                      ? Theme.of(context).colorScheme.surface
+                      : const Color(0xff080507))
+                  .withValues(
                 alpha: light
-                    ? .78
+                    ? .74
                     : widget.immersive
-                    ? .53
-                    : .73,
+                    ? .36
+                    : .54,
               ),
             ),
           ],

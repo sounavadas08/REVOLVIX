@@ -227,6 +227,11 @@ class _PlaylistProvider extends JioSaavnMetadataProvider {
   int homeLoads = 0;
 
   @override
+  Future<Map<String, String>> covers(List<String> ids) async => {
+    for (final id in ids) id: 'https://example.org/$id.jpg',
+  };
+
+  @override
   Future<List<SaavnCollection>> searchPlaylists(String query) async => [
     SaavnCollection(
       id: '42',
@@ -274,6 +279,21 @@ class _EmptySync extends Fake implements LibrarySync {
 }
 
 void main() {
+  test('History replay restores the same artwork as the history row', () async {
+    final search = OnlineSearchController(jiosaavn: _PlaylistProvider());
+    addTearDown(search.dispose);
+    for (final key in ['jiosaavn:abc', 'youtube:xyz']) {
+      final item = await search.findHistoryItem(key, 'Song', 'Artist');
+      expect(
+        item!.artworkUrl,
+        key.startsWith('youtube:')
+            ? 'https://i.ytimg.com/vi/xyz/hqdefault.jpg'
+            : 'https://example.org/abc.jpg',
+      );
+      expect(search.historyCover(key), item.artworkUrl);
+    }
+  });
+
   testWidgets('Windows artwork moves only when live motion is allowed', (
     tester,
   ) async {
@@ -421,6 +441,22 @@ void main() {
       await tap(find.byTooltip('Close Now Playing'));
       await tap(find.text('Search'));
       expect(find.byType(TextField), findsOneWidget);
+      final field = find.byType(TextField);
+      void checkCenter() {
+        expect(
+          tester.getCenter(find.byType(EditableText)).dy,
+          closeTo(tester.getCenter(field).dy, 1),
+        );
+      }
+
+      checkCenter();
+      await tester.enterText(field, 'Night');
+      await tester.pump();
+      checkCenter();
+      expect(find.text('Offline library'), findsNothing);
+      await tap(find.text('Offline'));
+      expect(find.text('Offline library'), findsOneWidget);
+      await tap(find.byTooltip('Clear search'));
       await tap(find.byTooltip('Back'));
       expect(find.text('Songs (1)'), findsOneWidget);
       await tap(find.byTooltip('Forward'));

@@ -201,7 +201,6 @@ class _LibraryShellState extends State<LibraryShell> {
   void _updateCloud() {
     _syncPublisher();
     if (_searchOwner != _sync?.owner) {
-      _historyCovers.clear();
       _requestedCovers.clear();
       _searchOwner = _sync?.owner;
       _back.clear();
@@ -216,7 +215,6 @@ class _LibraryShellState extends State<LibraryShell> {
     setState(() {});
   }
 
-  final _historyCovers = <String, String>{};
   final _requestedCovers = <String>{};
   Future<void> _loadHistoryCovers() async {
     final owner = _sync?.owner;
@@ -230,7 +228,7 @@ class _LibraryShellState extends State<LibraryShell> {
     for (var i = 0; i < ids.length; i += 20) {
       final covers = await _onlineSearch.covers(ids.skip(i).take(20).toList());
       if (!mounted || owner != _sync?.owner) return;
-      if (covers.isNotEmpty) setState(() => _historyCovers.addAll(covers));
+      if (covers.isNotEmpty) setState(() {});
     }
   }
 
@@ -1742,9 +1740,7 @@ class _LibraryShellState extends State<LibraryShell> {
       for (final point in _sync!.history.take(3)) {
         final track = point.track;
         final local = _tracks.where((t) => t.id == track.key).firstOrNull;
-        final url = track.key.startsWith('jiosaavn:')
-            ? _historyCovers[track.key.split(':').last]
-            : null;
+        final url = _onlineSearch.historyCover(track.key);
         items.add(
           _jumpTile(
             title: track.title,
@@ -2577,9 +2573,7 @@ class _LibraryShellState extends State<LibraryShell> {
   Widget _historyTile(CloudResume point) {
     final track = point.track;
     final local = _tracks.where((t) => t.id == track.key).firstOrNull;
-    final url = track.key.startsWith('jiosaavn:')
-        ? _historyCovers[track.key.split(':').last]
-        : null;
+    final url = _onlineSearch.historyCover(track.key);
     final ms = track.durationMs ?? 0;
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -3193,8 +3187,8 @@ class _LibraryShellState extends State<LibraryShell> {
     final query = _search.text.trim();
     final offlineQuery =
         query.isEmpty ||
-            (_searchScope != SearchScope.all &&
-                _searchScope != SearchScope.offline)
+            (_searchScope != SearchScope.offline &&
+                (_desktop || _searchScope != SearchScope.all))
         ? ''
         : query;
     final cloudMatches =

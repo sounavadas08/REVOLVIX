@@ -32,6 +32,10 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
   await db.exec(await readFile(new URL('../migrations/202612150001_listening_history.sql', import.meta.url), 'utf8'));
   await db.exec(await readFile(new URL('../migrations/202612200002_jiosaavn_history.sql', import.meta.url), 'utf8'));
 
+  for (const migration of ['202612200003_remote_playback', '20261222204318_portable_library_sync']) {
+    await db.exec(await readFile(new URL('../migrations/' + migration + '.sql', import.meta.url), 'utf8'));
+  }
+
   const owner = randomUUID();
   const otherOwner = randomUUID();
   const windows = { owner, session: randomUUID(), device: randomUUID(), platform: 'windows' };
@@ -212,6 +216,48 @@ test('Cloud sync uses authorized, ordered and repeatable account changes', async
     const rows = (await pull(windows)).changes.filter(change => change.kind === 'resume');
     assert.equal(rows.some(row => row.data.track_key === remote.track_key && row.data.position_ms === 34567), true);
     assert.equal((await pull(stranger)).changes.some(row => row.data.track_key === remote.track_key), false);
+  });
+
+  await suite.test('web and native share account documents and control the correct player', async () => {
+    const browser = {owner, platform: 'web', device: randomUUID(), session: randomUUID()};
+    await db.query('insert into auth.sessions values ($1, $2)', [browser.session, owner]);
+    await register(browser);
+    const put = (device, kind, data, rev=0, id=randomUUID()) => as(device, () => select(
+      'select public.revolvix_sync_apply_v2($1,$2,$3,$4,$5) as result',
+      [device.device,id,kind,rev,data]));
+    const read = (device, after=0, limit=100) => as(device, () => select(
+      'select public.revolvix_sync_pull_v2($1,$2,$3) as result',[device.device,after,limit]));
+    const query = {key: 'search:' + randomUUID(), value: {term: 'Rock', at: 111}};
+    const id = randomUUID();
+    const added = await put(browser,'document',query,0,id);
+    assert.equal(added.status,'applied');
+    assert.deepEqual(await put(browser,'document',query,0,id),added);
+    assert.equal((await put(phone,'document',query)).status,'conflict');
+    const track = {track_key:'jiosaavn:fixture', title:'Track', artist:'Singer', album:'Album', duration_ms:3500};
+    await put(windows,'favorite',{...track,liked:true});
+    for (const [key,value] of [['listen:'+randomUUID(),{...track,at:123}],['playlist:mix',{name:'Mix',tracks:[track]}],
+      ['queue',{tracks:[track],index:0}],['pref:blur-lyrics','off'],['lyrics:jiosaavn:fixture','Timed line']]) {
+      await put(phone,'document',{key,value});
+    }
+    assert.equal((await read(browser,added.revision,2)).has_more,true);
+    assert.equal((await read(windows,added.revision)).changes.length,6);
+    assert.equal((await read(stranger,added.revision)).changes.length,0);
+    assert.equal((await read(phone)).changes.some(c=>c.data.value?.term==='Rock'),true);
+    await put(windows,'document',{key:query.key,value:null},added.revision);
+    assert.equal((await read(browser)).changes.find(c=>c.data.key===query.key).data.value,null);
+    await assert.rejects(put(browser,'document',{key:'queue',value:{tracks:[{...track,audioUrl:'file:///song'}]}}),{code:'22023'});
+    await assert.rejects(as(browser,()=>db.exec('select * from revolvix_private.portable_changes')),{code:'42501'});
+    const player=(d,action,data)=>as(d,()=>select('select public.revolvix_player($1,$2,$3) as result',[d.device,action,data]));
+    const now={instance:randomUUID(),title:'Track',artist:'Singer',playing:true,next:true};
+    await player(browser,'publish',now);
+    assert.equal((await player(phone,'list',{})).devices[0].platform,'web');
+    const command={target:browser.device,instance:now.instance,command:'pause'};
+    assert.equal((await player(stranger,'send',command)).accepted,false);
+    assert.equal((await player(windows,'send',command)).accepted,true);
+    assert.equal((await player(browser,'publish',now)).command,'pause');
+    assert.equal((await player(browser,'publish',now)).command,null);
+    await revoke(windows,browser.device);
+    await assert.rejects(read(browser),{code:'42501'});
   });
 
   await suite.test('revocation clears active leases and disables the bound session', async () => {

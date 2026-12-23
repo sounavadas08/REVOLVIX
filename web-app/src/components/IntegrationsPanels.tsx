@@ -1,23 +1,22 @@
+import { RemotePlayers } from './DeviceDialog';
 import { useState } from 'react';
 import {
+  Play,
   Cloud,
   Disc3,
   Download,
   ExternalLink,
+  Globe,
   Laptop,
   ListPlus,
   Loader2,
   LogOut,
-  Pause,
   Pencil,
-  Play,
   Plus,
   Radio,
   RefreshCw,
   Search,
   Server,
-  SkipBack,
-  SkipForward,
   Smartphone,
   Trash2,
   User,
@@ -420,7 +419,10 @@ interface AccountPanelProps {
   session: CloudSession | null;
   devices: CloudDevice[];
   remoteDevices: RemotePlaybackDevice[];
+  remoteMessage: string;
   syncBusy: boolean;
+  syncStatus?: string;
+  pendingCount?: number;
   deviceId: string;
   onSaveConfig: (cfg: CloudConfig | null) => void;
   onSessionChange: (session: CloudSession | null) => void;
@@ -434,7 +436,10 @@ export function AccountPanel({
   session,
   devices,
   remoteDevices,
+  remoteMessage,
   syncBusy,
+  syncStatus,
+  pendingCount = 0,
   deviceId,
   onSaveConfig,
   onSessionChange,
@@ -803,7 +808,20 @@ export function AccountPanel({
           >
             <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--rx-muted)' }}>
               <Cloud size={15} style={{ color: 'var(--rx-accent)' }} />
-              <span>{syncBusy ? 'Syncing…' : 'Up to date'}</span>
+              <span>
+                {syncBusy
+                  ? 'Syncing…'
+                  : syncStatus === 'offline'
+                    ? 'Offline — changes queued locally'
+                    : syncStatus === 'conflict'
+                      ? 'Conflict resolved with latest server change'
+                      : syncStatus === 'revoked'
+                        ? 'This device was unlinked from sync'
+                        : syncStatus === 'unavailable'
+                          ? 'Cloud sync temporarily unavailable'
+                          : 'Up to date'}
+                {pendingCount > 0 ? ` (${pendingCount} waiting)` : ''}
+              </span>
             </div>
             <button
               onClick={onSyncNow}
@@ -816,52 +834,13 @@ export function AccountPanel({
             </button>
           </div>
 
+          {remoteMessage && <p role="status" className="text-xs text-[var(--rx-muted)]">{remoteMessage}</p>}
           {remoteDevices.length > 0 && (
             <div className="space-y-2">
               <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--rx-muted)' }}>
                 Active Playback
               </div>
-              {remoteDevices.map((rd) => (
-                <div
-                  key={rd.id}
-                  className="flex items-center justify-between gap-2 p-3 rounded-xl text-xs"
-                  style={{ background: 'var(--rx-elevated)', border: '1px solid var(--rx-rim-soft)' }}
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold flex items-center gap-1.5">
-                      {rd.platform === 'android' ? <Smartphone size={13} /> : <Laptop size={13} />}
-                      {rd.label}
-                    </div>
-                    <div className="truncate" style={{ color: 'var(--rx-muted)' }}>
-                      {rd.title ? `${rd.title} · ${rd.artist}` : 'Idle'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => onRemoteCommand(rd, 'previous')}
-                      className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
-                      aria-label="Remote previous"
-                    >
-                      <SkipBack size={14} />
-                    </button>
-                    <button
-                      onClick={() => onRemoteCommand(rd, rd.playing ? 'pause' : 'play')}
-                      className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
-                      style={{ color: 'var(--rx-accent)' }}
-                      aria-label="Remote play or pause"
-                    >
-                      {rd.playing ? <Pause size={14} /> : <Play size={14} />}
-                    </button>
-                    <button
-                      onClick={() => onRemoteCommand(rd, 'next')}
-                      className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
-                      aria-label="Remote next"
-                    >
-                      <SkipForward size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
+              <RemotePlayers devices={remoteDevices} send={onRemoteCommand} />
             </div>
           )}
 
@@ -877,7 +856,7 @@ export function AccountPanel({
                   style={{ background: 'var(--rx-elevated)' }}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    {d.platform === 'android' ? <Smartphone size={13} /> : <Laptop size={13} />}
+                    {d.platform === 'android' ? <Smartphone size={13} /> : d.platform === 'web' ? <Globe size={13} /> : <Laptop size={13} />}
                     <span className="truncate font-medium">
                       {d.label} {d.id === deviceId ? '(This browser)' : ''}
                     </span>

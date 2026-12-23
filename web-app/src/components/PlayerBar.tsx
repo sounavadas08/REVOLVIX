@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import {
+  MonitorSpeaker,
   Heart,
   ListMusic,
   Maximize2,
@@ -33,6 +34,7 @@ interface PlayerBarProps {
   crossfadeSec: number;
   isLiked: boolean;
   lyricsOpen: boolean;
+  onDevices: () => void;
   queueOpen: boolean;
   onPlayPause: () => void;
   onNext: () => void;
@@ -66,6 +68,7 @@ export function PlayerBar({
   crossfadeSec,
   isLiked,
   lyricsOpen,
+  onDevices,
   queueOpen,
   onPlayPause,
   onNext,
@@ -115,7 +118,7 @@ export function PlayerBar({
       }}
     >
       {/* Left: Currently Playing */}
-      <div className="flex items-center gap-3 w-[38%] sm:w-72 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 flex-1 lg:flex-none lg:w-64 xl:w-72 min-w-0">
         {currentTrack ? (
           <>
             <button
@@ -163,7 +166,7 @@ export function PlayerBar({
       </div>
 
       {/* Center: Transport + Seek */}
-      <div className="flex-1 max-w-2xl flex flex-col items-center justify-center min-w-0">
+      <div className="shrink-0 sm:flex-1 sm:min-w-[220px] max-w-2xl flex flex-col items-center justify-center min-w-0">
         <div className="flex items-center justify-center gap-2 sm:gap-4 mb-1.5">
           <button
             onClick={onShuffle}
@@ -255,7 +258,7 @@ export function PlayerBar({
       </div>
 
       {/* Right: Radio, Lyrics, Queue, Audio controls, Volume, Fullscreen */}
-      <div className="flex items-center justify-end gap-1 sm:gap-1.5 sm:w-80 shrink-0">
+      <div className="flex items-center justify-end gap-1 sm:gap-1.5 xl:w-80 shrink-0">
         <button
           onClick={onStartRadio}
           disabled={!currentTrack}
@@ -277,6 +280,10 @@ export function PlayerBar({
           <Mic2 size={17} />
         </button>
 
+        <button onClick={onDevices} title="Connect to a device" aria-label="Connect to a device"
+          className="p-2 rounded-lg hover:bg-white/10 cursor-pointer text-[var(--rx-muted)] hover:text-[var(--rx-accent)] transition-colors">
+          <MonitorSpeaker size={17} />
+        </button>
         <button
           onClick={onToggleQueue}
           className="p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
@@ -412,7 +419,7 @@ export function PlayerBar({
 
         <button
           onClick={onOpenFullscreen}
-          className="p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
+          className="hidden sm:inline-flex p-2 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
           style={{ color: 'var(--rx-muted)' }}
           title="Expand Now Playing"
           aria-label="Expand Now Playing"

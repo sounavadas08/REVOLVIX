@@ -65,6 +65,7 @@ export interface Track {
 }
 
 export interface Listen {
+  eventKey?: string;
   trackId: string;
   // Online tracks can be replayed without adding them to the saved library.
   track?: Track;
@@ -148,7 +149,7 @@ export interface CloudSession {
 export interface CloudDevice {
   id: string;
   label: string;
-  platform: 'android' | 'windows';
+  platform: 'android' | 'windows' | 'web';
   revokedAt: string | null;
 }
 

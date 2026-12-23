@@ -1,3 +1,4 @@
+import { useEntrance } from '../utils/motion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -97,7 +98,10 @@ interface MainContentProps {
   cloudSession: CloudSession | null;
   cloudDevices: CloudDevice[];
   remoteDevices: RemotePlaybackDevice[];
+  remoteMessage: string;
   cloudSyncBusy: boolean;
+  cloudSyncStatus: string;
+  cloudPendingCount: number;
   deviceId: string;
   spotifyToken: string | null;
   // Callbacks
@@ -210,6 +214,8 @@ export function MainContent(props: MainContentProps) {
     cloudDevices,
     remoteDevices,
     cloudSyncBusy,
+    cloudSyncStatus,
+    cloudPendingCount,
     deviceId,
     spotifyToken,
     onOpenMobileMenu,
@@ -263,6 +269,7 @@ export function MainContent(props: MainContentProps) {
 
 
   const main = useRef<HTMLElement>(null);
+  const page = useEntrance<HTMLDivElement>(view, reduceMotion || uiTier === 'performance');
   useEffect(() => { main.current?.scrollTo(0, 0); }, [view, searchQuery]);
 
   const trackMap = useMemo(() => {
@@ -1782,7 +1789,10 @@ export function MainContent(props: MainContentProps) {
           session={cloudSession}
           devices={cloudDevices}
           remoteDevices={remoteDevices}
+          remoteMessage={props.remoteMessage}
           syncBusy={cloudSyncBusy}
+          syncStatus={cloudSyncStatus}
+          pendingCount={cloudPendingCount}
           deviceId={deviceId}
           onSaveConfig={onSaveCloudConfig}
           onSessionChange={onCloudSessionChange}
@@ -1798,6 +1808,7 @@ export function MainContent(props: MainContentProps) {
   return (
     <main ref={main} className="flex-1 h-full overflow-y-auto min-w-0 relative">
       {renderTopBar()}
+      <div ref={page}>
       {view.kind === 'home' && renderHome()}
       {view.kind === 'saavn' && (
         <SaavnCollection key={view.item.kind + view.item.id} item={view.item}
@@ -1822,6 +1833,7 @@ export function MainContent(props: MainContentProps) {
       {view.kind === 'artist' && renderCollection('artist', view.name)}
       {view.kind === 'settings' && renderSettings()}
       {view.kind === 'account' && renderAccount()}
+      </div>
     </main>
   );
 }

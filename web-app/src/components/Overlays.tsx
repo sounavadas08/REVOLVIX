@@ -2,19 +2,23 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
   Download,
+  FastForward,
   Heart,
+  List,
   ListMusic,
+  MessageSquareQuote,
   Mic2,
+  MoreVertical,
   Pause,
   Play,
+  Plus,
   Radio,
   Repeat,
   Repeat1,
+  Rewind,
   Shuffle,
-  SkipBack,
-  SkipForward,
+  SlidersHorizontal,
   Trash2,
   Upload,
   X,
@@ -333,16 +337,22 @@ export function QueueDrawer({
   const upcoming = queue.slice(currentIndex + 1);
   return (
     <aside
-      className="rx-glass w-80 max-w-full h-full flex flex-col shrink-0 z-20"
+      className="rx-player-side relative isolate overflow-hidden w-80 max-w-full h-full flex flex-col shrink-0 z-20"
       style={{ borderTop: 'none', borderRight: 'none', borderBottom: 'none' }}
     >
+      {current && <LiveCover src={current.cover} />}
       <div
-        className="px-4 py-3.5 flex items-center justify-between"
+        className="px-4 py-3.5 flex items-center justify-between shrink-0"
         style={{ borderBottom: '1px solid var(--rx-rim-soft)' }}
       >
-        <div className="flex items-center gap-2 font-bold text-sm">
-          <ListMusic size={17} style={{ color: 'var(--rx-accent)' }} />
-          Queue
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 font-bold text-sm">
+            <ListMusic size={17} style={{ color: 'var(--rx-accent)' }} />
+            <span>Queue</span>
+          </div>
+          <div className="text-[11px] mt-0.5" style={{ color: 'var(--rx-muted)' }}>
+            {upcoming.length} {upcoming.length === 1 ? 'track' : 'tracks'} in queue
+          </div>
         </div>
         <div className="flex items-center gap-1">
           {upcoming.length > 0 && (
@@ -356,7 +366,7 @@ export function QueueDrawer({
           )}
           <button
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
             style={{ color: 'var(--rx-muted)' }}
             aria-label="Close queue"
           >
@@ -365,48 +375,56 @@ export function QueueDrawer({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
         {current && (
           <div>
             <div
-              className="text-[11px] font-semibold uppercase tracking-wider px-2 mb-1.5"
+              className="text-[11px] font-bold uppercase tracking-[0.09em] px-1 mb-2"
               style={{ color: 'var(--rx-muted)' }}
             >
               Now Playing
             </div>
-            <div
-              className="flex items-center gap-3 p-2 rounded-xl"
-              style={{ background: 'rgba(104, 220, 146, 0.12)' }}
-            >
+            <div className="rx-now-card flex items-center gap-3 p-2.5 rounded-2xl">
               <img
                 src={current.cover}
                 alt={current.title}
-                className="w-11 h-11 rounded-lg object-cover shrink-0"
+                className="w-11 h-11 rounded-[10px] object-cover shrink-0"
               />
               <div className="min-w-0 flex-1">
                 <div
                   className="text-sm font-semibold truncate"
-                  style={{ color: 'var(--rx-accent)' }}
+                  style={{ color: 'var(--rx-text)' }}
                 >
                   {current.title}
                 </div>
                 <div className="text-xs truncate" style={{ color: 'var(--rx-muted)' }}>
-                  {current.artist} · {isPlaying ? 'Playing' : 'Paused'}
+                  {current.artist}
                 </div>
               </div>
+              {isPlaying ? (
+                <div className="flex items-end gap-[2px] h-3.5 pr-1 shrink-0" aria-label="Playing">
+                  <span className="rx-eq-bar" style={{ animationDelay: '0ms' }} />
+                  <span className="rx-eq-bar" style={{ animationDelay: '180ms' }} />
+                  <span className="rx-eq-bar" style={{ animationDelay: '360ms' }} />
+                </div>
+              ) : (
+                <span className="text-[11px] font-semibold pr-1 shrink-0" style={{ color: 'var(--rx-muted)' }}>
+                  Paused
+                </span>
+              )}
             </div>
           </div>
         )}
 
         <div>
           <div
-            className="text-[11px] font-semibold uppercase tracking-wider px-2 mb-1.5"
+            className="text-[11px] font-bold uppercase tracking-[0.09em] px-1 mb-2"
             style={{ color: 'var(--rx-muted)' }}
           >
-            Up Next ({upcoming.length})
+            Next Up
           </div>
           {upcoming.length === 0 ? (
-            <div className="px-2 py-4 text-xs" style={{ color: 'var(--rx-muted)' }}>
+            <div className="px-1 py-4 text-xs" style={{ color: 'var(--rx-muted)' }}>
               Add songs from Home or Search to build your queue.
             </div>
           ) : (
@@ -416,28 +434,30 @@ export function QueueDrawer({
                 return (
                   <div
                     key={`${track.id}-${idx}`}
-                    className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-white/5 cursor-pointer"
+                    className="group flex items-center gap-2.5 px-2 py-2 rounded-xl hover:bg-white/10 cursor-pointer transition-colors"
                     onClick={() => onSelect(idx)}
                   >
                     <img
                       src={track.cover}
                       alt={track.title}
-                      className="w-9 h-9 rounded-md object-cover shrink-0"
+                      className="w-10 h-10 rounded-[10px] object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold truncate">{track.title}</div>
+                      <div className="text-xs font-semibold truncate" style={{ color: 'var(--rx-text)' }}>
+                        {track.title}
+                      </div>
                       <div className="text-[11px] truncate" style={{ color: 'var(--rx-muted)' }}>
                         {track.artist}
                       </div>
                     </div>
                     <div
-                      className="flex items-center gap-0.5 shrink-0"
+                      className="flex items-center gap-0.5 shrink-0 opacity-60 group-hover:opacity-100 transition-opacity"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
                         onClick={() => onMove(idx, -1)}
                         disabled={offset === 0}
-                        className="p-1 rounded hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+                        className="p-1 rounded hover:bg-white/10 disabled:opacity-25 cursor-pointer"
                         style={{ color: 'var(--rx-muted)' }}
                         aria-label="Move up"
                       >
@@ -446,7 +466,7 @@ export function QueueDrawer({
                       <button
                         onClick={() => onMove(idx, 1)}
                         disabled={offset === upcoming.length - 1}
-                        className="p-1 rounded hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+                        className="p-1 rounded hover:bg-white/10 disabled:opacity-25 cursor-pointer"
                         style={{ color: 'var(--rx-muted)' }}
                         aria-label="Move down"
                       >
@@ -848,6 +868,9 @@ interface FullscreenPlayerProps {
   onMoveQueue: (idx: number, delta: -1 | 1) => void;
   onRemoveQueue: (idx: number) => void;
   onClearUpcoming: () => void;
+  onAddToPlaylist?: () => void;
+  onOpenOptions?: () => void;
+  onOpenAudioControls?: () => void;
 }
 
 export function FullscreenPlayer({
@@ -874,88 +897,238 @@ export function FullscreenPlayer({
   onMoveQueue,
   onRemoveQueue,
   onClearUpcoming,
+  onAddToPlaylist,
+  onOpenOptions,
+  onOpenAudioControls,
 }: FullscreenPlayerProps) {
-  const [sideTab, setSideTab] = useState<'lyrics' | 'queue'>('lyrics');
+  const [sideTab, setSideTab] = useState<'queue' | 'lyrics'>('queue');
+  const [mobilePanel, setMobilePanel] = useState<'queue' | 'lyrics' | null>(null);
   const effDur = duration > 0 ? duration : track.duration;
   const pct = effDur > 0 ? Math.min(100, (currentTime / effDur) * 100) : 0;
+  const current = queue[currentIndex] ?? track;
+  const upcoming = queue.slice(currentIndex + 1);
+
+  const queueContent = (
+    <div className="h-full overflow-y-auto px-4 pb-4 pt-1 space-y-4">
+      <div className="flex items-center justify-between">
+        <span className="text-xs" style={{ color: 'var(--rx-muted)' }}>
+          {upcoming.length} {upcoming.length === 1 ? 'track' : 'tracks'} in queue
+        </span>
+        {upcoming.length > 0 && (
+          <button
+            onClick={onClearUpcoming}
+            className="text-xs px-2 py-1 rounded-lg hover:bg-white/10 cursor-pointer"
+            style={{ color: 'var(--rx-muted)' }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
+      <div>
+        <div
+          className="text-[11px] font-bold uppercase tracking-[0.09em] px-1 mb-2"
+          style={{ color: 'var(--rx-muted)' }}
+        >
+          Now Playing
+        </div>
+        <div className="rx-now-card flex items-center gap-3 p-2.5 rounded-2xl">
+          <img
+            src={current.cover}
+            alt={current.title}
+            className="w-11 h-11 rounded-[10px] object-cover shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold truncate" style={{ color: 'var(--rx-text)' }}>
+              {current.title}
+            </div>
+            <div className="text-xs truncate" style={{ color: 'var(--rx-muted)' }}>
+              {current.artist}
+            </div>
+          </div>
+          {isPlaying ? (
+            <div className="flex items-end gap-[2px] h-3.5 pr-1 shrink-0" aria-label="Playing">
+              <span className="rx-eq-bar" style={{ animationDelay: '0ms' }} />
+              <span className="rx-eq-bar" style={{ animationDelay: '180ms' }} />
+              <span className="rx-eq-bar" style={{ animationDelay: '360ms' }} />
+            </div>
+          ) : (
+            <span className="text-[11px] font-semibold pr-1 shrink-0" style={{ color: 'var(--rx-muted)' }}>
+              Paused
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div>
+        <div
+          className="text-[11px] font-bold uppercase tracking-[0.09em] px-1 mb-2"
+          style={{ color: 'var(--rx-muted)' }}
+        >
+          Next Up
+        </div>
+        {upcoming.length === 0 ? (
+          <div className="px-1 py-3 text-xs" style={{ color: 'var(--rx-muted)' }}>
+            No upcoming tracks.
+          </div>
+        ) : (
+          <div className="space-y-1">
+            {upcoming.map((t, offset) => {
+              const i = currentIndex + 1 + offset;
+              return (
+                <div
+                  key={`${t.id}-${i}`}
+                  onClick={() => onSelectQueue(i)}
+                  className="group flex items-center gap-3 p-2 rounded-xl cursor-pointer hover:bg-white/10 transition-colors"
+                >
+                  <img
+                    src={t.cover}
+                    alt={t.title}
+                    className="w-10 h-10 rounded-[10px] object-cover shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold truncate" style={{ color: 'var(--rx-text)' }}>
+                      {t.title}
+                    </div>
+                    <div className="text-xs truncate" style={{ color: 'var(--rx-muted)' }}>
+                      {t.artist}
+                    </div>
+                  </div>
+                  <div
+                    className="flex gap-0.5 opacity-60 group-hover:opacity-100 transition-opacity"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      aria-label="Move up"
+                      disabled={offset === 0}
+                      onClick={() => onMoveQueue(i, -1)}
+                      className="p-1 hover:bg-white/10 rounded cursor-pointer disabled:opacity-25"
+                      style={{ color: 'var(--rx-muted)' }}
+                    >
+                      <ArrowUp size={13} />
+                    </button>
+                    <button
+                      aria-label="Move down"
+                      disabled={offset === upcoming.length - 1}
+                      onClick={() => onMoveQueue(i, 1)}
+                      className="p-1 hover:bg-white/10 rounded cursor-pointer disabled:opacity-25"
+                      style={{ color: 'var(--rx-muted)' }}
+                    >
+                      <ArrowDown size={13} />
+                    </button>
+                    <button
+                      aria-label="Remove from queue"
+                      onClick={() => onRemoveQueue(i)}
+                      className="p-1 hover:bg-red-500/20 rounded cursor-pointer"
+                      style={{ color: 'var(--rx-muted)' }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div
       className="fixed inset-0 z-[60] flex flex-col overflow-hidden"
-      style={{ background: 'var(--rx-canvas)' }}
+      style={{ background: 'var(--rx-canvas)', color: 'var(--rx-text)' }}
     >
       <LiveCover src={track.cover} />
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background:
-            'linear-gradient(180deg, rgba(0,0,0,0.45) 0%, rgba(0,0,0,0.72) 100%)',
-        }}
-      />
+      <div className="rx-player-scrim absolute inset-0 pointer-events-none" />
 
-      {/* Top bar */}
-      <div className="relative z-10 flex items-center justify-between px-6 py-4">
+      {/* Desktop Top Bar */}
+      <div className="relative z-10 hidden lg:flex items-center justify-between px-6 py-4">
         <button
           onClick={onClose}
-          className="rx-glass p-2.5 rounded-full cursor-pointer"
-          style={{ color: 'var(--rx-text)' }}
+          className="rx-player-circle-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
           title="Close Now Playing"
           aria-label="Close Now Playing"
         >
-          <ChevronDown size={20} />
+          <ArrowDown size={19} />
         </button>
-        <div className="flex items-center gap-2 text-white">
-          <Logo size={26} withWordmark={false} />
-          <span className="text-xs uppercase tracking-[0.2em] font-semibold opacity-85">
-            Now Playing
-          </span>
+        <div className="text-sm font-medium tracking-wide opacity-90">
+          Now Playing
         </div>
-        <div className="flex items-center gap-2">
-          {(track.source === 'local') && (
-            <a
-              href={track.audioUrl}
-              download={`${track.artist} - ${track.title}.mp3`}
-              className="rx-glass p-2.5 rounded-full"
-              style={{ color: 'var(--rx-text)' }}
-              title="Download audio"
-              aria-label="Download audio"
-            >
-              <Download size={18} />
-            </a>
-          )}
-          <button
-            onClick={onToggleLike}
-            className="rx-glass p-2.5 rounded-full cursor-pointer"
-            style={{ color: isLiked ? 'var(--rx-accent)' : 'var(--rx-text)' }}
-            title={isLiked ? 'Unlike song' : 'Like song'}
-            aria-label={isLiked ? 'Unlike song' : 'Like song'}
-          >
-            <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
-          </button>
-        </div>
+        <button
+          onClick={onToggleLike}
+          className="rx-player-circle-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+          title={isLiked ? 'Unlike song' : 'Like song'}
+          aria-label={isLiked ? 'Unlike song' : 'Like song'}
+        >
+          <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+        </button>
       </div>
 
-      {/* Main content */}
-      <div className="relative z-10 flex-1 overflow-y-auto px-6 pb-8 grid grid-cols-1 lg:grid-cols-2 gap-8 items-center max-w-6xl w-full mx-auto">
-        <div className="flex flex-col items-center text-center max-w-md mx-auto w-full text-white">
+      {/* Main Content */}
+      <div className="relative z-10 flex-1 overflow-y-auto px-4 sm:px-6 pb-8 pt-3 lg:pt-0 grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-10 items-center max-w-6xl w-full mx-auto">
+        {/* Left: f05 Player */}
+        <div className="flex flex-col w-full max-w-[440px] mx-auto">
           <div
-            className="w-64 h-64 sm:w-80 sm:h-80 rounded-3xl overflow-hidden shadow-2xl mb-6 transition-transform duration-500"
-            style={{ transform: isPlaying ? 'scale(1)' : 'scale(0.94)' }}
+            className="relative w-full aspect-square rounded-[24px] overflow-hidden shadow-2xl mb-6 transition-transform duration-500"
+            style={{ transform: isPlaying ? 'scale(1)' : 'scale(0.95)' }}
           >
             <img
               src={track.cover}
               alt={track.title}
               className="w-full h-full object-cover"
             />
+            {/* Mobile overlaid header */}
+            <div className="lg:hidden absolute top-0 inset-x-0 h-20 bg-gradient-to-b from-black/50 to-transparent pointer-events-none" />
+            <div className="lg:hidden absolute top-2.5 inset-x-2.5 flex items-center justify-between">
+              <button
+                onClick={onClose}
+                className="rx-player-cover-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+                title="Minimize Now Playing"
+                aria-label="Minimize Now Playing"
+              >
+                <ArrowDown size={19} />
+              </button>
+              <span className="rx-player-cover-title text-[15px] font-medium">
+                Now Playing
+              </span>
+              <button
+                onClick={onToggleLike}
+                className="rx-player-cover-btn w-10 h-10 rounded-full flex items-center justify-center cursor-pointer"
+                title={isLiked ? 'Unlike song' : 'Like song'}
+                aria-label={isLiked ? 'Unlike song' : 'Like song'}
+              >
+                <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+              </button>
+            </div>
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold truncate w-full">
-            {track.title}
-          </h2>
-          <p className="text-sm opacity-75 mt-1 truncate w-full">
-            {track.artist} · {track.album}
-          </p>
 
-          <div className="w-full mt-6">
+          {/* Title + Artist + Options */}
+          <div className="flex items-center justify-between gap-3 px-1">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-2xl font-semibold tracking-tight truncate">
+                {track.title}
+              </h2>
+              <p
+                className="text-[15px] mt-0.5 truncate"
+                style={{ opacity: 0.76 }}
+              >
+                {track.artist}
+              </p>
+            </div>
+            <button
+              onClick={onOpenOptions}
+              disabled={!onOpenOptions}
+              className="rx-player-circle-btn w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40"
+              title="Track options"
+              aria-label="Track options"
+            >
+              <MoreVertical size={19} />
+            </button>
+          </div>
+
+          {/* Seek Bar + 3-col Metadata */}
+          <div className="w-full mt-5 px-1">
             <input
               type="range"
               min={0}
@@ -963,81 +1136,151 @@ export function FullscreenPlayer({
               step={0.1}
               value={Math.min(currentTime, Math.max(1, effDur))}
               onChange={(e) => onSeek(Number(e.target.value))}
-              className="rx-slider w-full"
+              aria-label="Seek position"
+              className="rx-player-slider w-full"
               style={{
-                background: `linear-gradient(to right, #68dc92 0%, #68dc92 ${pct}%, rgba(255,255,255,0.22) ${pct}%, rgba(255,255,255,0.22) 100%)`,
+                background: `linear-gradient(to right, var(--rx-text) 0%, var(--rx-text) ${pct}%, var(--rx-track-bg) ${pct}%, var(--rx-track-bg) 100%)`,
               }}
             />
-            <div className="flex items-center justify-between text-xs opacity-75 mt-2 tabular-nums">
-              <span>{formatTime(currentTime)}</span>
-              <span className="px-2 py-0.5 rounded-full bg-white/10">
-                {track.formatLabel}
+            <div className="flex items-center justify-between text-[12.5px] mt-2 tabular-nums">
+              <span style={{ opacity: 0.72 }}>{formatTime(currentTime)}</span>
+              <span className="font-medium" style={{ opacity: 0.84 }}>
+                {track.formatLabel || 'Standard'}
               </span>
-              <span>{formatTime(effDur)}</span>
+              <span style={{ opacity: 0.72 }}>
+                {effDur > 0 ? formatTime(effDur) : '--:--'}
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center justify-center gap-5 mt-6">
-            <button
-              onClick={onShuffle}
-              className="p-2 cursor-pointer"
-              style={{ color: shuffleActive ? '#68dc92' : 'rgba(255,255,255,0.75)' }}
-            >
-              <Shuffle size={20} />
-            </button>
+          {/* Transport Controls */}
+          <div className="flex items-center justify-center gap-8 mt-6">
             <button
               onClick={onPrevious}
-              className="p-2 cursor-pointer text-white"
+              className="p-2 cursor-pointer transition-opacity hover:opacity-80"
+              style={{ color: 'var(--rx-text)' }}
+              aria-label="Previous track"
             >
-              <SkipBack size={26} />
+              <Rewind size={34} fill="currentColor" strokeWidth={0} />
             </button>
             <button
               onClick={onPlayPause}
-              className="w-16 h-16 rounded-full flex items-center justify-center cursor-pointer shadow-xl hover:scale-105 transition-transform"
-              style={{ background: '#68dc92', color: '#07140c' }}
+              className="w-[76px] h-[76px] rounded-full flex items-center justify-center cursor-pointer shadow-xl hover:scale-105 transition-transform"
+              style={{
+                background: 'var(--rx-text)',
+                color: 'var(--rx-canvas)',
+              }}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
             >
               {isPlaying ? (
-                <Pause size={28} fill="currentColor" />
+                <Pause size={32} fill="currentColor" strokeWidth={0} />
               ) : (
-                <Play size={28} fill="currentColor" className="ml-1" />
+                <Play size={32} fill="currentColor" strokeWidth={0} className="ml-1" />
               )}
             </button>
-            <button onClick={onNext} className="p-2 cursor-pointer text-white">
-              <SkipForward size={26} />
+            <button
+              onClick={onNext}
+              className="p-2 cursor-pointer transition-opacity hover:opacity-80"
+              style={{ color: 'var(--rx-text)' }}
+              aria-label="Next track"
+            >
+              <FastForward size={34} fill="currentColor" strokeWidth={0} />
+            </button>
+          </div>
+
+          {/* 4 Circular Utility Buttons */}
+          <div className="flex items-center justify-center gap-4 mt-7">
+            <button
+              onClick={() => {
+                setSideTab('lyrics');
+                setMobilePanel((p) => (p === 'lyrics' ? null : 'lyrics'));
+              }}
+              className="rx-player-circle-btn w-[50px] h-[50px] rounded-full flex items-center justify-center cursor-pointer"
+              title="Lyrics"
+              aria-label="Lyrics"
+            >
+              <MessageSquareQuote size={20} />
+            </button>
+            <button
+              onClick={onAddToPlaylist}
+              disabled={!onAddToPlaylist}
+              className="rx-player-circle-btn w-[50px] h-[50px] rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40"
+              title="Add to playlist"
+              aria-label="Add to playlist"
+            >
+              <Plus size={23} />
+            </button>
+            <button
+              onClick={() => {
+                setSideTab('queue');
+                setMobilePanel((p) => (p === 'queue' ? null : 'queue'));
+              }}
+              className="rx-player-circle-btn w-[50px] h-[50px] rounded-full flex items-center justify-center cursor-pointer"
+              title="Playback queue"
+              aria-label="Playback queue"
+            >
+              <List size={21} />
+            </button>
+            <button
+              onClick={onOpenAudioControls}
+              disabled={!onOpenAudioControls}
+              className="rx-player-circle-btn w-[50px] h-[50px] rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40"
+              title="Audio controls"
+              aria-label="Audio controls"
+            >
+              <SlidersHorizontal size={20} />
+            </button>
+          </div>
+
+          {/* Subtle Shuffle / Repeat row on desktop */}
+          <div className="hidden lg:flex items-center justify-center gap-4 mt-4">
+            <button
+              onClick={onShuffle}
+              className="p-2 rounded-full hover:bg-white/10 cursor-pointer"
+              style={{ color: shuffleActive ? 'var(--rx-accent)' : 'var(--rx-muted)' }}
+              aria-label="Toggle shuffle"
+            >
+              <Shuffle size={17} />
             </button>
             <button
               onClick={onRepeat}
-              className="p-2 cursor-pointer"
-              style={{
-                color: repeatMode !== 'off' ? '#68dc92' : 'rgba(255,255,255,0.75)',
-              }}
+              className="p-2 rounded-full hover:bg-white/10 cursor-pointer"
+              style={{ color: repeatMode !== 'off' ? 'var(--rx-accent)' : 'var(--rx-muted)' }}
+              aria-label={`Repeat: ${repeatMode}`}
             >
-              {repeatMode === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
+              {repeatMode === 'one' ? <Repeat1 size={17} /> : <Repeat size={17} />}
             </button>
           </div>
         </div>
 
-        <div className="rx-glass rounded-3xl h-[420px] flex flex-col overflow-hidden">
-          <div
-            className="flex p-1.5 gap-1"
-            style={{ borderBottom: '1px solid var(--rx-rim-soft)' }}
-          >
-            {(['lyrics', 'queue'] as const).map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setSideTab(tab)}
-                className="flex-1 py-2 rounded-xl text-xs font-bold capitalize cursor-pointer transition-colors"
-                style={{
-                  background: sideTab === tab ? '#68dc92' : 'transparent',
-                  color: sideTab === tab ? '#07140c' : 'var(--rx-text)',
-                }}
-              >
-                {tab}
-              </button>
-            ))}
+        {/* Right: Frosted Queue / Lyrics Side Panel (desktop always visible, mobile toggled) */}
+        <div
+          className={`${mobilePanel ? 'flex' : 'hidden lg:flex'} rx-player-side rounded-[24px] h-[460px] lg:h-[540px] flex-col overflow-hidden`}
+        >
+          <div className="px-4 pt-3.5 pb-2 shrink-0">
+            <div className="rx-seg-track flex p-1 rounded-full">
+              {(['queue', 'lyrics'] as const).map((tab) => {
+                const active = (mobilePanel ?? sideTab) === tab;
+                return (
+                  <button
+                    key={tab}
+                    onClick={() => {
+                      setSideTab(tab);
+                      if (mobilePanel) setMobilePanel(tab);
+                    }}
+                    className={`flex-1 py-2 rounded-full text-[13px] capitalize cursor-pointer transition-all ${
+                      active ? 'rx-seg-active font-bold' : 'font-medium'
+                    }`}
+                    style={active ? undefined : { color: 'var(--rx-muted)' }}
+                  >
+                    {tab}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <div className="flex-1 overflow-hidden">
-            {sideTab === 'lyrics' ? (
+            {(mobilePanel ?? sideTab) === 'lyrics' ? (
               <LyricsPanel
                 embedded
                 track={track}
@@ -1047,72 +1290,7 @@ export function FullscreenPlayer({
                 onSeek={onSeek}
               />
             ) : (
-              <div className="h-full overflow-y-auto p-3 space-y-1">
-                {queue.map((t, i) => (
-                  <div
-                    key={`${t.id}-${i}`}
-                    onClick={() => onSelectQueue(i)}
-                    className="flex items-center gap-3 p-2 rounded-xl cursor-pointer hover:bg-white/10"
-                    style={{
-                      background:
-                        i === currentIndex ? 'rgba(104, 220, 146, 0.16)' : undefined,
-                    }}
-                  >
-                    <img
-                      src={t.cover}
-                      alt={t.title}
-                      className="w-10 h-10 rounded-lg object-cover shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className="text-sm font-semibold truncate"
-                        style={{
-                          color: i === currentIndex ? '#68dc92' : undefined,
-                        }}
-                      >
-                        {t.title}
-                      </div>
-                      <div className="text-xs opacity-70 truncate">{t.artist}</div>
-                    </div>
-                    {i > currentIndex && (
-                      <div
-                        className="flex gap-1"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          aria-label="Move up" disabled={i === currentIndex + 1}
-                          onClick={() => onMoveQueue(i, -1)}
-                          className="p-1 hover:bg-white/10 rounded cursor-pointer disabled:opacity-30"
-                        >
-                          <ArrowUp size={13} />
-                        </button>
-                        <button
-                          aria-label="Move down" disabled={i === queue.length - 1}
-                          onClick={() => onMoveQueue(i, 1)}
-                          className="p-1 hover:bg-white/10 rounded cursor-pointer disabled:opacity-30"
-                        >
-                          <ArrowDown size={13} />
-                        </button>
-                        <button
-                          aria-label="Remove from queue"
-                          onClick={() => onRemoveQueue(i)}
-                          className="p-1 hover:bg-red-500/20 rounded cursor-pointer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-                {queue.length > currentIndex + 1 && (
-                  <button
-                    onClick={onClearUpcoming}
-                    className="w-full py-2 text-xs opacity-75 hover:opacity-100 cursor-pointer"
-                  >
-                    Clear upcoming
-                  </button>
-                )}
-              </div>
+              queueContent
             )}
           </div>
         </div>

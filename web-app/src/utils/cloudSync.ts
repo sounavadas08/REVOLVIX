@@ -2,7 +2,6 @@ import type {
   CloudConfig,
   CloudDevice,
   CloudSession,
-  PlaybackCheckpoint,
   RemotePlaybackDevice,
 } from '../types';
 
@@ -44,12 +43,17 @@ export function validateCloudConfig(cfg: CloudConfig): CloudConfig {
   return { origin: uri.origin, publishableKey: key };
 }
 
-export function getOrCreateDeviceId(): string {
-  const key = 'revolvix.web.deviceId';
+export function getOrCreateDeviceId(profile: string): string {
+  const key = 'revolvix.web.deviceId' + profile;
   try {
     const existing = localStorage.getItem(key);
     if (existing && /^[0-9a-f-]{36}$/i.test(existing)) return existing;
-    const id = crypto.randomUUID();
+    // Preserve the binding of a browser already signed in before per-account IDs.
+    const legacy = localStorage.getItem('revolvix.web.deviceId');
+    const saved = JSON.parse(localStorage.getItem('revolvix.web.cloudSession') || 'null');
+    const id = legacy && !localStorage.getItem('revolvix.web.legacyBound') &&
+      profile === ':' + saved?.userId ? legacy : crypto.randomUUID();
+    if (id === legacy) localStorage.setItem('revolvix.web.legacyBound', profile);
     localStorage.setItem(key, id);
     return id;
   } catch {
@@ -213,7 +217,7 @@ export async function cloudRefreshSession(
   });
   const body = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error('Session expired. Please sign in again.');
+    throw new Error(res.status === 400 || res.status === 401 ? 'Session expired. Please sign in again.' : 'Server unavailable');
   }
   return mapSession(body);
 }
@@ -235,6 +239,7 @@ async function rpc<T>(
     method: 'POST',
     headers: authHeaders(cfg, token),
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
   });
   const text = await res.text();
   const body = text ? (JSON.parse(text) as unknown) : null;
@@ -253,18 +258,15 @@ export async function cloudRegisterDevice(
   token: string,
   deviceId: string
 ): Promise<void> {
-  // Existing Supabase schema allows ('android', 'windows'); register Web as 'windows'
-  // with an unmistakable label so cross-device sync works without altering hosted SQL.
   await rpc(cfg, token, 'revolvix_sync_register_device', {
     p_device_id: deviceId,
     p_label: 'Web Browser (REVOLVIX)',
-    p_platform: 'windows',
+    p_platform: 'web',
   });
 }
 
 export interface SyncChangeRow {
-  kind: 'favorite' | 'resume';
-  entity_key: string;
+  kind: 'favorite' | 'resume' | 'document';
   revision: number;
   data: Record<string, unknown>;
 }
@@ -279,7 +281,7 @@ export async function cloudPullChanges(
     cursor: number;
     has_more: boolean;
     changes: SyncChangeRow[];
-  }>(cfg, token, 'revolvix_sync_pull', {
+  }>(cfg, token, 'revolvix_sync_pull_v2', {
     p_device_id: deviceId,
     p_after: after,
     p_limit: 100,
@@ -291,70 +293,13 @@ export async function cloudPullChanges(
   };
 }
 
-export async function cloudApplyFavorite(
-  cfg: CloudConfig,
-  token: string,
-  deviceId: string,
-  track: { sha256: string; title: string; artist: string; album: string; durationSec: number },
-  liked: boolean,
-  baseRevision = 0
-): Promise<{ applied: boolean; revision: number | null }> {
-  const res = await rpc<{ status: string; revision?: number }>(
-    cfg,
-    token,
-    'revolvix_sync_apply',
-    {
-      p_device_id: deviceId,
-      p_mutation_id: crypto.randomUUID(),
-      p_kind: 'favorite',
-      p_base_revision: baseRevision,
-      p_data: {
-        track_key: track.sha256,
-        title: track.title.slice(0, 512) || 'Untitled',
-        artist: track.artist.slice(0, 512),
-        album: track.album.slice(0, 512),
-        duration_ms: Math.max(0, Math.round(track.durationSec * 1000)),
-        liked,
-      },
-    }
-  );
-  return {
-    applied: res.status === 'applied',
-    revision: typeof res.revision === 'number' ? res.revision : null,
-  };
-}
-
-export async function cloudApplyResume(
-  cfg: CloudConfig,
-  token: string,
-  deviceId: string,
-  checkpoint: PlaybackCheckpoint & { album?: string },
-  baseRevision = 0
-): Promise<{ applied: boolean; revision: number | null }> {
-  if (!checkpoint.sha256) return { applied: false, revision: null };
-  const res = await rpc<{ status: string; revision?: number }>(
-    cfg,
-    token,
-    'revolvix_sync_apply',
-    {
-      p_device_id: deviceId,
-      p_mutation_id: crypto.randomUUID(),
-      p_kind: 'resume',
-      p_base_revision: baseRevision,
-      p_data: {
-        track_key: checkpoint.sha256,
-        title: checkpoint.title.slice(0, 512) || 'Untitled',
-        artist: checkpoint.artist.slice(0, 512),
-        album: (checkpoint.album ?? '').slice(0, 512),
-        duration_ms: Math.max(0, Math.round(checkpoint.durationSec * 1000)),
-        position_ms: Math.max(0, Math.round(checkpoint.positionSec * 1000)),
-      },
-    }
-  );
-  return {
-    applied: res.status === 'applied',
-    revision: typeof res.revision === 'number' ? res.revision : null,
-  };
+export function cloudApply(cfg: CloudConfig, token: string, deviceId: string, entry: {
+  id: string; kind: SyncChangeRow['kind']; base: number; data: Record<string, unknown>;
+}) {
+  return rpc<{ status: 'applied' | 'conflict'; revision?: number }>(cfg, token, 'revolvix_sync_apply_v2', {
+    p_device_id: deviceId, p_mutation_id: entry.id, p_kind: entry.kind,
+    p_base_revision: entry.base, p_data: entry.data,
+  });
 }
 
 export async function cloudListDevices(
@@ -369,7 +314,7 @@ export async function cloudListDevices(
   const rows = (await res.json()) as Array<{
     id: string;
     label: string;
-    platform: 'android' | 'windows';
+    platform: 'android' | 'windows' | 'web';
     revoked_at: string | null;
   }>;
   return rows.map((r) => ({

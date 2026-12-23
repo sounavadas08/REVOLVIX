@@ -54,7 +54,25 @@ class OnlineSearchController extends ChangeNotifier {
   Future<List<CatalogItem>> collectionTracks(SaavnCollection collection) =>
       _jiosaavn.collectionTracks(collection);
 
-  Future<Map<String, String>> covers(List<String> ids) => _jiosaavn.covers(ids);
+  final _covers = <String, String>{};
+
+  String? historyCover(String key) {
+    if (key.startsWith('youtube:')) {
+      final id = key.substring('youtube:'.length);
+      if (RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) {
+        return 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
+      }
+    }
+    return key.startsWith('jiosaavn:')
+        ? _covers[key.substring('jiosaavn:'.length)]
+        : null;
+  }
+
+  Future<Map<String, String>> covers(List<String> ids) async {
+    final result = await _jiosaavn.covers(ids);
+    _covers.addAll(result);
+    return result;
+  }
 
   Future<List<CatalogItem>> radio(String id) => _jiosaavn.radio(id);
 
@@ -430,12 +448,18 @@ class OnlineSearchController extends ChangeNotifier {
     String artist,
   ) async {
     if (key.startsWith('youtube:') || key.startsWith('jiosaavn:')) {
+      final id = key.substring(key.indexOf(':') + 1);
+      if (key.startsWith('jiosaavn:') && historyCover(key) == null) {
+        await covers([id])
+            .timeout(const Duration(seconds: 2), onTimeout: () => {});
+      }
       return CatalogItem(
         source: key.startsWith('youtube:')
             ? ProviderSource.youtube
             : ProviderSource.jiosaavn,
         downloadable: true,
-        externalId: key.substring(key.indexOf(':') + 1),
+        externalId: id,
+        artworkUrl: historyCover(key),
         title: title,
         artist: artist,
         streamable: true,
